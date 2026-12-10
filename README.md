@@ -71,6 +71,60 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 
 <br/>
 
+## Toolchain
+
+本仓面向**电子玩具 / 自制工具**：链路到「**打印件 + 台架治具**」为止，**不需要开模** ✓
+（要量产外壳时才用到 STEP / 模具那一段，见 [blender2step](https://github.com/langhua/blender2step)）。
+
+```mermaid
+flowchart LR
+    H["★ Inkscape ★<br/>元件图形"] -.->|SVG| A
+    I["fritzing-parts-langhua<br/>开源元件库"] -.->|SVG| A
+    A["★ Fritzing ★<br/>电路设计<br/>（原理图 / 面包板图）"]
+    A -->|Gerber RS-274X| B["PCB 工厂<br/>打样双面板"]
+    A -->|PNP 文件| C["pnp2cpl<br/>格式转换"] -->|CSV 装配文件| B
+    A -->|Gerber RS-274X| D["FritzingToBlender<br/>导入 Blender"] --> E
+    E["★ Blender ★<br/>外壳 / 治具建模"]
+    E -->|STL / 3MF| P["3D 打印<br/>台架治具 · 试装件 · 玩具外壳"]
+    E -->|blender2step| F["blender2step<br/>导出 STEP<br/>（选装）"] -->|STEP| G["★ FreeCAD ★<br/>验证 STEP<br/>（选装）"] -->|STEP| M["模具工厂<br/>（本仓不需要）"]
+    J["★ OpenCASCADE ★"] -.->|支撑| F
+    J -.->|支撑| G
+    K["★ arduino-cli ★<br/>编译 / 烧录<br/>tools\flash.cmd"] -.->|hex / 串口| N["台架<br/>面包板 + 万用表 / 示波器<br/>nanoVNA / tinySA / 逻辑分析仪"]
+    B -.-> N
+    P -.-> N
+    style E fill:#f9a825,stroke:#333,stroke-width:2px,color:#000
+    style P fill:#a5d6a7,stroke:#333,stroke-width:2px
+```
+
+| 阶段 | 项目 | 说明 |
+|---|---|---|
+| 电路设计 | [Fritzing](https://fritzing.org/) | 原理图 ＋（本项目里更重要的）面包板图 |
+| 元件图形 / 元件库 | [Inkscape](https://inkscape.org/) ／ [fritzing-parts-langhua](https://github.com/langhua/fritzing-parts-langhua) | 缺哪个元件就自己画一个 SVG，进元件库 |
+| PCB 制造 | — | Fritzing 导出 Gerber RS-274X → 厂商打样 |
+| 格式转换 | [pnp2cpl](https://github.com/langhua/pnp2cpl) | PNP → CSV 装配文件（要 SMT 贴片时用）|
+| **外壳 / 治具** | [FritzingToBlender](https://github.com/langhua/FritzingToBlender) → **Blender** | 板子直接导进 Blender ⇒ 外壳、**台架治具**都在这里建模 |
+| **打印件出口** | **Blender → STL / 3MF → 切片** | ★ 本仓的终点：自己打，**不进模具链** |
+| 固件 | **arduino-cli** | `tools\flash.cmd COMx` 一条命令编译＋烧录（见下）|
+| 台架验证 | 万用表 / 示波器 / nanoVNA / tinySA / 逻辑分析仪 | 电路对不对，靠这里判定 |
+| （选装）量产外壳 | blender2step → FreeCAD → 模具厂 | 本仓用不到 ✗ |
+
+> ★ **打印件的两条出口别混**：量产外壳走 **STEP → 模具**；台架治具/试装件走 **STL/3MF → 自己打**。
+> 同一个零件别两头各存一份（会版本分叉）。
+
+### 固件：arduino-cli
+
+```bat
+arduino-cli board list
+tools\flash.cmd COMx        :: 编译 + 烧录 + 提示串口命令
+```
+
+* 板型 `esp8266:esp8266:nodemcuv2`（= ESP-12E/F 模块）✓
+* 本仓新样例（`examples/esp8266-rc522-field-on`）已在 **esp8266 core 3.1.2** 上编译通过 ✓
+* ⚠ 上面「Preparations」里「必须装 2.7.4、3.0 以上跑不了」是**老样例时代**的说明；
+  新样例不受此限，但**老样例（onenet / rc522 读卡）没在 3.x 上验证过**，按 2.7.4 装更省事
+
+<br/>
+
 ## Scenarios
 The following scenarios can be used for proof of concept or entry level training on 'Each object has its own unique identity'.
 
