@@ -67,6 +67,7 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 * [ESP8266接受OneNET MQTTS命令](docs/zh/esp8266-onenet-mqtts-command.md)
 * [ESP8266 RC522读卡](docs/zh/esp8266-rc522-onenet-mqtts.md)
 * [ESP8266 两个RC522读卡](docs/zh/esp8266-2rc522-onenet-mqtts.md)
+* [ESP8266 + RC522 做13.56MHz持续场源](docs/zh/esp8266-rc522-field-on.md)
 
 <br/>
 
