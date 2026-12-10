@@ -85,7 +85,7 @@ flowchart LR
     A -->|PNP 文件| C["pnp2cpl<br/>格式转换"] -->|CSV 装配文件| B
     A -->|Gerber RS-274X| D["FritzingToBlender<br/>导入 Blender"] --> E
     E["★ Blender ★<br/>外壳 / 治具建模"]
-    E -->|STL / 3MF| P["3D 打印<br/>台架治具 · 试装件 · 玩具外壳"]
+    E -->|STL| P["3D 打印<br/>台架治具 · 试装件 · 玩具外壳"]
     E -->|blender2step| F["blender2step<br/>导出 STEP<br/>（选装）"] -->|STEP| G["★ FreeCAD ★<br/>验证 STEP<br/>（选装）"] -->|STEP| M["模具工厂<br/>（本仓不需要）"]
     J["★ OpenCASCADE ★"] -.->|支撑| F
     J -.->|支撑| G
@@ -103,12 +103,12 @@ flowchart LR
 | PCB 制造 | — | Fritzing 导出 Gerber RS-274X → 厂商打样 |
 | 格式转换 | [pnp2cpl](https://github.com/langhua/pnp2cpl) | PNP → CSV 装配文件（要 SMT 贴片时用）|
 | **外壳 / 治具** | [FritzingToBlender](https://github.com/langhua/FritzingToBlender) → **Blender** | 板子直接导进 Blender ⇒ 外壳、**台架治具**都在这里建模 |
-| **打印件出口** | **Blender → STL / 3MF → 切片** | ★ 本仓的终点：自己打，**不进模具链** |
+| **打印件出口** | **Blender → STL → 切片** | ★ 本仓的终点：自己打，**不进模具链** |
 | 固件 | **arduino-cli** | `tools\flash.cmd COMx` 一条命令编译＋烧录（见下）|
 | 台架验证 | 万用表 / 示波器 / nanoVNA / tinySA / 逻辑分析仪 | 电路对不对，靠这里判定 |
 | （选装）量产外壳 | blender2step → FreeCAD → 模具厂 | 本仓用不到 ✗ |
 
-> ★ **打印件的两条出口别混**：量产外壳走 **STEP → 模具**；台架治具/试装件走 **STL/3MF → 自己打**。
+> ★ **打印件的两条出口别混**：量产外壳走 **STEP → 模具**；台架治具/试装件走 **STL → 自己打**。
 > 同一个零件别两头各存一份（会版本分叉）。
 
 ### 固件：arduino-cli
