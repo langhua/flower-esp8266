@@ -40,7 +40,7 @@
 
 ### 代码
 
-见 [`examples/rc522/esp8266-rc522-field-on.ino`](../../examples/rc522/esp8266-rc522-field-on.ino)，
+见 [`examples/esp8266-rc522-field-on/esp8266-rc522-field-on.ino`](../../examples/esp8266-rc522-field-on/esp8266-rc522-field-on.ino)，
 Arduino 库管理器装 **MFRC522**（miguelbalboa/rfid）即可。
 
 关键就三行：
