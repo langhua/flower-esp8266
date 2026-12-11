@@ -327,7 +327,21 @@ def main():
                            12, 14).save(os.path.join(OUT_DIR, "src_%s.png" % a.font)))
     outs.append(draw_lines(f, ["RC522 未检测到", "读到全是 0xFF", "查 3V3/GND/SPI", "重试中 双击=立刻"],
                            12, 14).save(os.path.join(OUT_DIR, "err_%s.png" % a.font)))
-    # 量一下左栏最宽的一项，确认没压到右栏（BOX_W = 100）
+    # 写卡模式的几屏（长度都在临界点，专门用来看有没有被截断/出屏）
+    w1 = draw_lines(f, ["RFID 写卡", "UID:9C305B12", "加密卡 密钥非出厂", "换空白卡 双击=菜单"], 12, 14)
+    w2 = draw_lines(f, ["RFID 写卡", "未写入", "加密卡 密钥非出厂", "单击=再读 双击=菜单"], 12, 14)
+    w3 = draw_lines(f, ["RFID 写卡", "UID:D37AE802", "部分加密 未知5扇区", "长按1秒写空卡"], 12, 14)
+    w4 = draw_lines(f, ["RFID 写卡", "写卡完成", "OK 33 FAIL 0 跳14", "单击=再写 双击=菜单"], 12, 14)
+    for i, cc in enumerate((w1, w2, w3, w4), 1):
+        outs.append(cc.save(os.path.join(OUT_DIR, "write%d_%s.png" % (i, a.font))))
+    # 量宽度：超过 128 px 就会被屏幕切掉
+    for name, lines in (("ask-加密卡", ["换空白卡 双击=菜单"]),
+                        ("refused", ["单击=再读 双击=菜单", "加密卡 密钥非出厂"]),
+                        ("done", ["OK 33 FAIL 0 跳14"])):
+        for ln in lines:
+            wpx = f_text_width(f, ln)
+            flag = "✗ 出屏" if wpx > 128 else "✓"
+            print("  %-10s %3d px %s  %s" % (name, wpx, flag, ln))
     widest = max(f_text_width(f, n) for n in FN_NAME)
     print("左栏最长项宽 %d px（高亮块 %d px，右栏 x=%d）" % (widest, BOX_W, SIDE_X))
     print("右栏 '单击'/'双击' 宽 %d px，'5s后' 宽 %d px"

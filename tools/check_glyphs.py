@@ -22,6 +22,7 @@ DEF_SKETCH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
                           "examples", "esp8266-rc522-modes", "esp8266-rc522-modes.ino")
 DEF_FONT = "u8g2_font_wqy12_t_gb2312a"
 DEF_FONTS_C = os.path.expanduser(r"~\Documents\Arduino\libraries\U8g2\src\clib\u8g2_fonts.c")
+LINE_LIMIT = 39          # draw4() 一行的最大字节数（固件 frameLine[4][40]，含结尾 NUL）
 
 
 def font_blob(name, data):
@@ -118,6 +119,22 @@ def main():
             print("     U+%04X %s" % (ord(c), c))
         return 1
     print("  ✓ 全部有字形")
+
+    # ── 顺带检查 draw4() 的文字行会不会超出 frameLine[] 缓冲（会被静默截断）──
+    #   踩过：frameLine[4][26] 只有 25 字节，"单击=再读 双击=菜单"（27 B）被切掉了"单"
+    limit = LINE_LIMIT
+    too_long = []
+    for m in re.finditer(r'draw4\(([^;]*?)\)\s*;', src, re.S):
+        for lit in re.findall(r'"((?:[^"\\\n]|\\.)*)"', m.group(1)):
+            n = len(lit.encode("utf-8"))
+            if n > limit:
+                too_long.append((n, lit))
+    if too_long:
+        print("  ✗ 有 %d 行超过 %d 字节（frameLine 会截断）：" % (len(too_long), limit))
+        for n, lit in too_long:
+            print("     %d B  %s" % (n, lit))
+        return 1
+    print("  ✓ draw4() 的文字行都没超 %d 字节" % limit)
     return 0
 
 

@@ -123,7 +123,8 @@ bool      oledOk  = false;     // 探测到屏没有
 uint8_t   oledAddr = 0;        // 0x3C / 0x3D
 uint8_t   oledSda = OLED_PIN_A; // 探测出来的线序
 uint8_t   oledScl = OLED_PIN_B;
-char      frameLine[4][26];    // 四行文字（画之前先拷进来：调用点的缓冲区是局部的）
+char      frameLine[4][40];    // 四行文字（★ 40 字节：一行最多 ~13 个汉字，26 字节会截断
+                               //   "单击=再读 双击=菜单" 这种 27 字节的行 —— 实测切掉了"单"）
 FrameKind frameKind  = FK_NONE;
 bool      frameBusy  = false;  // 一帧还没发完
 uint8_t   sendRow    = 0;      // 正在发第几行图块
@@ -146,19 +147,19 @@ uint32_t tMenu      = 0;              // 菜单最近一次交互
 uint32_t tDraw      = 0;              // 上次刷屏
 uint32_t tPoll      = 0;              // 上次轮询卡片
 
-char     uidStr[24] = {0};            // "A1 B2 C3 D4"
-char     stopWhy[16] = {0};           // "2分钟到" / "手动停止"
+char     uidStr[40] = {0};            // "A1 B2 C3 D4"
+char     stopWhy[40] = {0};           // "2分钟到" / "手动停止"
 uint8_t  wrOk = 0, wrFail = 0;        // 写卡结果
 uint8_t  wrSkip = 0;                  // 体检判定写不了、直接跳过的块数
 uint8_t  wrSec = 0, roSec = 0, unkSec = 0, totSec = 0;   // 卡体检结果（写卡屏上要显示）
 uint8_t  secWrMask[5] = {0};          // 每扇区 1 bit：出厂密钥认证过且访问位允许写
-char     refuseWhy[24] = {0};         // 拒绝写卡的原因（加密卡/只读卡）
+char     refuseWhy[40] = {0};         // 拒绝写卡的原因（加密卡/只读卡）
 uint8_t  stPage = 0;                  // 硬件自检第几页（0..4）
 
 // 硬件自检：RC522 没接上就**别装作在发场**（脱机用时屏幕上必须能看出来 ✗→✓）
 bool     hwError   = false;
 uint8_t  rfidVer   = 0;
-char     errDetail[24] = {0};
+char     errDetail[40] = {0};
 uint32_t tHwRetry  = 0;
 uint32_t tHealth   = 0;
 
@@ -195,6 +196,9 @@ void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
   const char *src[4] = { l1, l2, l3, l4 };
   for (uint8_t i = 0; i < 4; i++) {
     if (!src[i]) { frameLine[i][0] = 0; continue; }
+    if (strlen(src[i]) >= sizeof frameLine[i]) {          // 别静默截断：多半是文案太长
+      Serial.printf("screen line too long (%u B): %s\n", (unsigned)strlen(src[i]), src[i]);
+    }
     strncpy(frameLine[i], src[i], sizeof frameLine[i] - 1);   // 拷一份：调用点的是局部缓冲
     frameLine[i][sizeof frameLine[i] - 1] = 0;
   }
@@ -334,7 +338,7 @@ bool probeRc522() {
   return true;
 }
 void drawHwError() {
-  char l3[24];
+  char l3[40];
   snprintf(l3, sizeof l3, "查 SPI 线与 3V3");
   draw4("RC522 未检测到", errDetail, l3, "重试中 双击=立刻");
 }
@@ -499,7 +503,7 @@ void menuLoop(Ev e) {
 
 // ── 功能 1：13.56MHz 信号源 ───────────────────────────────────────────────
 void drawSrc() {
-  char l3[24], l4[24];
+  char l3[40], l4[40];
   switch (ph) {
     case PH_INIT:
       draw4("13.56MHz 信号源", "正在初始化…", nullptr, nullptr);
@@ -547,7 +551,7 @@ void srcLoop(Ev e) {
 
 // ── 功能 2：读卡 ──────────────────────────────────────────────────────────
 void drawRead() {
-  char l3[24], l4[24];
+  char l3[40], l4[40];
   switch (ph) {
     case PH_RUN:
       fmtLeft(RUN_MS - (millis() - tPhase), l3, sizeof l3);
@@ -614,7 +618,7 @@ void readLoop(Ev e) {
 
 // ── 功能 3：写卡（刷成空卡）───────────────────────────────────────────────
 void drawWrite() {
-  char l2[24], l3[24], l4[24];
+  char l2[40], l3[40], l4[40];
   switch (ph) {
     case PH_RUN:
       fmtLeft(RUN_MS - (millis() - tPhase), l2, sizeof l2);
@@ -885,7 +889,7 @@ const char *ST_LINE3[5] = { nullptr, "measure SCK pin", "measure MOSI pin",
                             "measure SDA pin", "measure MISO pin" };
 
 void drawSelftest() {
-  char l2[26], l3[26], l4[26];
+  char l2[40], l3[40], l4[40];
   if (stPage == 0) {
     // T1：D0 自身写读（纯芯片内部，不需要任何外部导线）
     pinMode(MISO_PIN, OUTPUT);
