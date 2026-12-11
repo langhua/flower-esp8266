@@ -136,7 +136,7 @@ uint16_t  nackCount  = 0;      // 累计 NACK 次数（排查用，打在串口�
 RC522Soft::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
 
 bool     inMenu     = true;           // true = 在功能菜单
-bool     bootMenu   = true;           // 这次菜单是不是刚上电（决定要不要 5 s 自动进入）
+bool     bootMenu   = true;           // ★ 只有 setup() 会置 true：右栏显示倒计时 + 到点自动进入
 uint8_t  sel        = FN_SRC;         // 菜单高亮项
 uint8_t  fn         = FN_SRC;         // 当前功能
 Ph       ph         = PH_INIT;
@@ -340,7 +340,7 @@ void hwLoop(Ev e) {
       rfid.PCD_SetAntennaGain(rfid.RxGain_max);
       Serial.printf("RC522 OK: version 0x%02X\n", rfidVer);
       inMenu = true;
-      bootMenu = true;                 // 修好了重新给 5 s 选择时间
+      bootMenu = false;                // ★ 恢复后**不倒计时**：5 s 自动进入只属于"刚上电"
       tMenu = millis();
       tDraw = 0;
       drawMenu();
@@ -378,7 +378,7 @@ void backToMenu() {
   inMenu = true;
   bootMenu = false;                      // 从功能返回菜单 ⇒ 不再 5 s 自动进入
   tMenu = millis();
-  Serial.println("-- back to menu --");
+  Serial.printf("-- back to menu (countdown=%s) --\n", bootMenu ? "on" : "off");
   drawMenu();
 }
 
@@ -990,7 +990,7 @@ void setup() {
   tMenu = millis();
   tDraw = 0;
   inMenu = true;
-  bootMenu = true;
+  bootMenu = true;                       // ★ 全固件只有这里置 true：倒计时自动进入只发生在开机后
 
   if (!probeRc522()) {                   // ★ 没接上就上屏报错，而不是"假装在发场"
     hwError = true;                      // errDetail 已由 probeRc522 填好
