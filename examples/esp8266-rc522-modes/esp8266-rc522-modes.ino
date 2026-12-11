@@ -125,10 +125,11 @@ uint8_t   oledSda = OLED_PIN_A; // 探测出来的线序
 uint8_t   oledScl = OLED_PIN_B;
 char      frameLine[4][26];    // 四行文字（画之前先拷进来：调用点的缓冲区是局部的）
 FrameKind frameKind  = FK_NONE;
-bool      frameDirty = false;  // 有新内容要画/发
 bool      frameBusy  = false;  // 一帧还没发完
 uint8_t   sendRow    = 0;      // 正在发第几行图块
-bool      refreshArmed = false;// 帧发完后要补发一遍（防偶发漏收，见 frameStep）
+uint16_t  contentVer = 0;      // 内容版本：draw4/drawMenu 每次 +1
+uint16_t  doneVer    = 0;      // 已经完整发过（第一遍）的版本
+bool      refreshPending = false; // 这一版还要再补发一遍（防偶发漏收）
 uint32_t  tFrameDone = 0;      // 上一帧发完的时刻
 uint8_t   i2cNack    = 0;      // 本次传输里有没有字节没被 ACK（见 u8x8_byte_ack_i2c）
 uint16_t  nackCount  = 0;      // 累计 NACK 次数（排查用，打在串口和 [boot] 行）
@@ -194,16 +195,16 @@ void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
     frameLine[i][sizeof frameLine[i] - 1] = 0;
   }
   frameKind  = FK_LINES;
-  frameDirty = true;
+  contentVer++;                        // 内容变了 ⇒ frameStep 会重画重发
 }
 
 void drawMenu() {
   if (!oledOk) return;
   frameKind  = FK_MENU;
-  frameDirty = true;
+  contentVer++;
 }
 
-// 当前页要画的内容（一帧里会被调用 8 次，每次画进当前页的 128 字节缓冲）
+// 当前屏要画的内容（整屏绝对坐标；一帧只调用一次，在 frameStep 里）
 void drawFrameContent() {
   u8g2_SetFontMode(&u8g2, 1);          // 透明背景
   u8g2_SetDrawColor(&u8g2, 1);
@@ -254,15 +255,18 @@ void drawFrameContent() {
 
 // 每 loop 发一行图块；有新内容就先把整屏画进缓冲，再从头一行一行发
 // ★ 某一行传输里只要有字节没被 ACK，就重发这一行（不是整帧），最多 3 次
+// ★ 每版内容发**两遍**（立刻一遍 + 250 ms 后补一遍，防物理层静默漏收），
+//   用 contentVer/doneVer/refreshPending 保证"只补一遍"—— 早先的写法
+//   (refreshArmed 无条件置位) 会**每 480 ms 一直重发**，屏永远处于半刷状态，
+//   看起来就是"字上有横线/半截字"，而且一半时间采不到按键 ✗
 void frameStep() {
-  if (!oledOk) { frameDirty = false; return; }
+  if (!oledOk) return;
   if (!frameBusy) {
-    if (!frameDirty) {
-      // 内容稳定 250 ms 后再补发一遍：万一某一行在物理层被静默漏收，这一遍能盖回来
-      if (!(refreshArmed && millis() - tFrameDone > 250)) return;
-      refreshArmed = false;
+    bool newContent = (contentVer != doneVer);
+    if (!newContent) {
+      if (!(refreshPending && millis() - tFrameDone > 250)) return;   // 补发的那一遍
     }
-    frameDirty = false;
+    refreshPending = false;
     frameBusy  = true;
     sendRow    = 0;
     u8g2_ClearBuffer(&u8g2);
@@ -278,15 +282,21 @@ void frameStep() {
   }
 
   if (++sendRow >= TILE_ROWS) {
-    frameBusy    = false;
-    refreshArmed = true;
-    tFrameDone   = millis();
+    frameBusy  = false;
+    tFrameDone = millis();
+    if (doneVer != contentVer) {        // 这版刚发完第一遍 ⇒ 安排补发一遍
+      doneVer        = contentVer;
+      refreshPending = true;
+    }
   }
 }
 
-// 马上把一帧发完（后面要阻塞几秒时用，比如写卡前先把"正在写卡"画出来）
+// 马上把一版内容发完（后面要阻塞几秒时用，比如写卡前先把"正在写卡"画出来）
 void frameFlush() {
-  for (uint8_t i = 0; i < 40 && (frameBusy || frameDirty); i++) frameStep();
+  for (uint8_t i = 0; i < 40; i++) {
+    frameStep();
+    if (!frameBusy && doneVer == contentVer) break;   // 这一版已经完整发过一遍
+  }
 }
 
 // mm:ss
