@@ -1,39 +1,41 @@
 /*
- * ESP8266 + RC522 + 0.96" OLED：**脱机多用场源**（四个模式，一颗 FLASH 键切换）
+ * ESP8266 + RC522 + 0.96" OLED：**脱机多用场源**（功能菜单 ＋ 一颗 FLASH 键全能操作）
  *
  * 为什么做这一版：
- *   上一版 `esp8266-rc522-field-on` 只会"一直发场"，状态只能在串口看 ⇒ 必须连着电脑 ✗。
- *   换成带 OLED 的板子（HW-364B）后可以**独立工作**：模式显示在屏上、不用串口 ✓；
- *   顺手把"读卡""刷空卡"也做进来，台架上就不用两台设备 ✓。
+ *   更早的 `esp8266-rc522-field-on` 只会"一直发场"，状态只能在串口看 ⇒ 必须连着电脑 ✗。
+ *   换成带 OLED 的板子（HW-364B）后可以**独立工作**：功能/状态都在屏上、不用串口 ✓；
+ *   顺手把"读卡""写卡"也做进来，台架上就不用两台设备 ✓。
  *
  * ★★ 接线必须改一处（否则一按 FLASH 就把 RC522 复位 ✗）：
  *      RC522 RST 原来接 D3 —— **D3 就是 GPIO0 = 板载 FLASH 键** ✗
  *      ⇒ RST 改接 **D0（GPIO16）**，把 GPIO0 让给按键 ✓
  *
- *   接线表（HW-364B / ESP-12E，丝印就是 D0…D8）：
- *      RC522  SDA(SS) → D8 (GPIO15)
- *      RC522  SCK     → D5 (GPIO14)
- *      RC522  MOSI    → D7 (GPIO13)
- *      RC522  MISO    → D6 (GPIO12)
- *      RC522  RST     → D0 (GPIO16)   ★ 从 D3 挪过来
- *      RC522  3.3V    → 3V3 ；GND → G
- *      板载 OLED      → D1 (GPIO5=SCL) / D2 (GPIO4=SDA)，板上已连好 ✓
- *      板载 FLASH 键  → GPIO0（模式键，内部上拉，按下为低）
+ *      RC522  SDA(SS) → D8 (GPIO15)      RC522  RST   → D0 (GPIO16)  ★ 从 D3 挪过来
+ *      RC522  SCK     → D5 (GPIO14)      RC522  3.3V  → 3V3 ；GND → G
+ *      RC522  MOSI    → D7 (GPIO13)      板载 OLED    → D1(SCL)/D2(SDA)，板上已连好 ✓
+ *      RC522  MISO    → D6 (GPIO12)      板载 FLASH 键 → GPIO0（内部上拉，按下为低）
  *
- * 显示：板载 0.96" **单色** OLED（SSD1306 128×64，1 bit/像素）——
- *   没有颜色可用 ⇒ 状态只靠文字 / `n/N` / 分隔线 / 反白框区分 ✓（别设计"绿色=好、红色=坏" ✗）
+ * 交互（只用板上那颗 FLASH 键）：
+ *   上电 / 按 RST        → 功能菜单三选一，高亮 = EEPROM 里上次选的那个；
+ *                          上电后 5 s 不动 ⇒ 自动进入上次那个功能（台架不用按键）
+ *   单击（<1 s）          → 菜单：高亮下一项（三项循环）
+ *                          运行中：停 / 再发射 / 再读卡 / 取消本次写卡（见各功能）
+ *   双击（400 ms 内两下） → 菜单：进入高亮项（并写 EEPROM）／运行中：返回菜单
+ *   长按（≥1 s）          → 只用于"写卡确认" —— 不可逆的动作**不能**挂在单击上 ✗
+ *                          （单击要等 400 ms 判双击，误触代价是刷掉一张卡）
  *
- * 交互：
- *   短按 FLASH（<0.6 s）＝ 下一个模式（立刻存进 EEPROM，断电再上电还是它 ✓）
- *   长按 FLASH（≥0.6 s）＝ 执行 / 确认（只有 BLANK 模式需要，防误刷）
- *   RST 键              ＝ 硬复位（回来还是上次那个模式）
+ * 三个功能，都有 **2 分钟倒计时**，超时自动停（载波/轮询都关），按单击再来一轮：
+ *   FN_SRC   13.56MHz 信号源：开天线后**绝不轮询** ⇒ 连续 CW，给谐振电容 A/B 用
+ *   FN_READ  读卡：屏上显示类型 + UID（第 4 块内容打到串口）
+ *   FN_WRITE 写卡：读到 MIFARE Classic → 显示 UID → **长按 1 s** 确认 → 把各扇区
+ *            **数据块**写 0（即"空卡"）
+ *            ★ 不写厂商块 0、不写扇区尾（trailer）—— 写错扇区尾会把卡永久锁死 ✗
+ *            ★ 只认 MIFARE Classic 1K/4K，别的卡（NTAG/Ultralight/Felica）直接跳过 ✓
  *
- * 四个模式：
- *   0 IDLE   天线关，什么都不发（量背景 / 校零用）
- *   1 FIELD  连续 13.56 MHz 载波（**不轮询** ⇒ 干净 CW，给谐振 A/B 用）
- *   2 READ   轮询读卡，屏上显示类型 + UID（块数据打到串口，屏放不下）
- *   3 BLANK  长按解锁 → 放卡 → 用默认密钥 FF..FF 把各扇区**数据块**写 0
- *            ★ 跳过厂商块 0 和扇区尾（trailer）—— 写错扇区尾会把卡锁死 ✗
+ * 显示：板载 0.96" **单色** OLED（SSD1306 128×64，1 bit/像素）
+ *   没有颜色可用 ⇒ 状态只靠文字 / `n/N` / 分隔线 / 反白框区分 ✓（别设计"绿色=好" ✗）
+ *   字库 `u8g2_font_wqy12_t_chinese1`：中文字形，实测只多 7.5 KB flash ✓
+ *   128 px ÷ 12 px ⇒ **每行最多 10 个汉字**，文案必须短 ✓
  *
  * 库：MFRC522（miguelbalboa/rfid）＋ U8g2
  */
@@ -52,204 +54,519 @@
 #define I2C_SCL  D1            // GPIO5
 
 // ── 交互参数 ───────────────────────────────────────────────────────────────
-#define LONG_MS      600       // 长按判定
-#define DEBOUNCE_MS   30
-#define EEPROM_ADDR   0        // 存模式号（1 字节）
-#define MODE_MAGIC   0xA5      // 跟一个校验字节一起存，防第一次上电读到 0xFF
+#define DEBOUNCE_MS     30     // 机械抖动
+#define LONG_MS       1000     // 长按 ≥1 s（只有写卡确认用它）
+#define DOUBLE_MS      400     // 双击窗口；单击要等这么久才生效
+#define MENU_AUTO_MS  5000     // 上电后菜单停留多久自动进入上次功能
+#define RUN_MS      120000UL   // 每个功能 2 分钟倒计时
+#define SRC_INIT_MS    700     // "正在初始化"显示时长（这期间天线是关的）
 
-// ── 模式 ───────────────────────────────────────────────────────────────────
-enum Mode { M_IDLE = 0, M_FIELD, M_READ, M_BLANK, M_COUNT };
-const char *MODE_NAME[M_COUNT] = { "IDLE", "FIELD", "READ", "BLANK" };
-const char *MODE_DESC[M_COUNT] = { "no carrier", "13.56 MHz CW", "poll cards", "write zeros" };
+// ── EEPROM ────────────────────────────────────────────────────────────────
+#define EE_ADDR   0            // 功能序号（1 字节）
+#define EE_MAGIC  0xA5         // 校验字节，防第一次上电读到 0xFF
+
+// ── 功能（序号就是 EEPROM 里存的值）───────────────────────────────────────
+enum Fn { FN_SRC = 0, FN_READ, FN_WRITE, FN_COUNT };
+const char *FN_NAME[FN_COUNT] = { "13.56MHz 信号源", "RFID 读卡", "RFID 写卡" };
+
+// ── 运行阶段 ───────────────────────────────────────────────────────────────
+//   PH_INIT    场源专用：显示"正在初始化"，天线还没开
+//   PH_RUN     场源发射中 / 读卡中 / 等卡中（倒计时在跑）
+//   PH_ASK     写卡：已读到卡，等长按确认
+//   PH_WRITING 写卡：正在写（阻塞几秒，屏上先画好提示）
+//   PH_DONE    写卡完成（显示 ok/fail 数）
+//   PH_STOPPED 倒计时到 / 手动停，等单击再来一轮
+enum Ph { PH_INIT, PH_RUN, PH_ASK, PH_WRITING, PH_DONE, PH_STOPPED };
+
+// ── 按键事件（声明放在文件前部：Arduino 会把函数原型插在第一个函数前，类型必须先可见）──
+enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 
 MFRC522 rfid(SS_PIN, RST_PIN);
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
+MFRC522::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
 
-uint8_t mode = M_FIELD;
-bool    blank_armed = false;           // BLANK 模式等长按解锁
-MFRC522::MIFARE_Key key_default;
+bool     inMenu     = true;           // true = 在功能菜单
+bool     bootMenu   = true;           // 这次菜单是不是刚上电（决定要不要 5 s 自动进入）
+uint8_t  sel        = FN_SRC;         // 菜单高亮项
+uint8_t  fn         = FN_SRC;         // 当前功能
+Ph       ph         = PH_INIT;
+uint32_t tPhase     = 0;              // 当前阶段的起点
+uint32_t tMenu      = 0;              // 菜单最近一次交互
+uint32_t tDraw      = 0;              // 上次刷屏
+uint32_t tPoll      = 0;              // 上次轮询卡片
 
-// ── EEPROM ────────────────────────────────────────────────────────────────
-void load_mode() {
+char     uidStr[24] = {0};            // "A1 B2 C3 D4"
+char     stopWhy[16] = {0};           // "2分钟到" / "手动停止"
+uint8_t  wrOk = 0, wrFail = 0;        // 写卡结果
+
+// ── EEPROM：只存"上次选的功能"─────────────────────────────────────────────
+void loadFn() {
   EEPROM.begin(8);
-  uint8_t m = EEPROM.read(EEPROM_ADDR);
-  uint8_t k = EEPROM.read(EEPROM_ADDR + 1);
-  mode = (k == MODE_MAGIC && m < M_COUNT) ? m : M_FIELD;
-  Serial.printf("mode from EEPROM: %u (%s)\n", mode, MODE_NAME[mode]);
+  uint8_t f = EEPROM.read(EE_ADDR);
+  uint8_t k = EEPROM.read(EE_ADDR + 1);
+  sel = (k == EE_MAGIC && f < FN_COUNT) ? f : FN_SRC;
+  Serial.printf("EEPROM: fn=%u (%s)\n", sel, FN_NAME[sel]);
 }
 
-void save_mode() {
-  EEPROM.write(EEPROM_ADDR, mode);
-  EEPROM.write(EEPROM_ADDR + 1, MODE_MAGIC);
+void saveFn(uint8_t f) {
+  // ESP8266 的 EEPROM 是 flash 扇区模拟：commit() 会擦一整个 4 KB 扇区。
+  // 只在"进入功能"时写一次 ⇒ 一天几十次也远够（寿命 ~10 万次）✓
+  EEPROM.write(EE_ADDR, f);
+  EEPROM.write(EE_ADDR + 1, EE_MAGIC);
   EEPROM.commit();
+  Serial.printf("EEPROM saved: fn=%u\n", f);
 }
 
 // ── 屏 ────────────────────────────────────────────────────────────────────
-void draw(const String &l1 = "", const String &l2 = "") {
+void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
+           const char *l4 = nullptr) {
   oled.clearBuffer();
-  oled.setFont(u8g2_font_7x13B_tr);
-  oled.setCursor(0, 12);
-  oled.printf("%u/%u %s", mode + 1, (unsigned)M_COUNT, MODE_NAME[mode]);
-  oled.setFont(u8g2_font_6x10_tf);
-  oled.setCursor(0, 25);
-  oled.print(MODE_DESC[mode]);
-  oled.drawHLine(0, 29, 128);
-
-  if (mode == M_BLANK) {
-    oled.setCursor(0, 41);
-    oled.print(blank_armed ? "ARMED - put a card" : "hold FLASH to arm");
-  }
-  if (l1.length()) {
-    oled.setCursor(0, 41);
-    oled.print(l1);
-  }
-  if (l2.length()) {
-    oled.setCursor(0, 53);
-    oled.print(l2);
-  }
+  oled.setFontMode(1);                 // 透明背景
+  oled.setDrawColor(1);
+  oled.setFont(u8g2_font_wqy12_t_gb2312a);
+  oled.drawUTF8(0, 12, l1);
+  if (l2) oled.drawUTF8(0, 26, l2);
+  if (l3) oled.drawUTF8(0, 40, l3);
+  if (l4) oled.drawUTF8(0, 54, l4);
   oled.sendBuffer();
 }
 
-// ── 模式切换 ───────────────────────────────────────────────────────────────
-void enter_mode() {
-  blank_armed = false;
-  switch (mode) {
-    case M_IDLE:
-      rfid.PCD_AntennaOff();                     // 彻底不发
+void drawMenu() {
+  char title[20];
+  if (bootMenu) {
+    uint32_t leftMs = (millis() - tMenu < MENU_AUTO_MS) ? (MENU_AUTO_MS - (millis() - tMenu)) : 0;
+    snprintf(title, sizeof title, "选择功能 %u s", (unsigned)((leftMs + 999) / 1000));
+  } else {
+    snprintf(title, sizeof title, "选择功能");
+  }
+
+  oled.clearBuffer();
+  oled.setFontMode(1);
+  oled.setDrawColor(1);
+  oled.setFont(u8g2_font_wqy12_t_gb2312a);
+  oled.drawUTF8(0, 12, title);
+  for (uint8_t i = 0; i < FN_COUNT; i++) oled.drawUTF8(4, 26 + i * 14, FN_NAME[i]);
+
+  // 单色屏没有颜色 ⇒ 高亮用反白条（XOR 只翻这一条，字变成黑底白字）
+  oled.setDrawColor(2);
+  oled.drawBox(0, 26 + sel * 14 - 12, 128, 14);
+  oled.setDrawColor(1);
+  oled.sendBuffer();
+}
+
+// mm:ss
+void fmtLeft(uint32_t msLeft, char *out, size_t n) {
+  int32_t left = (int32_t)msLeft;
+  if (left < 0) left = 0;                          // 到点那一瞬间别算出天文数字
+  unsigned s = ((unsigned)left + 999) / 1000;
+  snprintf(out, n, "%u:%02u", s / 60, s % 60);
+}
+
+// ── 进入 / 退出功能 ───────────────────────────────────────────────────────
+void enterFn(uint8_t f) {
+  fn = f;
+  inMenu = false;
+  bootMenu = false;
+  ph = (f == FN_SRC) ? PH_INIT : PH_RUN;   // 场源要先"初始化"再把载波打开
+  tPhase = millis();
+  tPoll = millis();
+  uidStr[0] = 0;
+  stopWhy[0] = 0;
+  wrOk = wrFail = 0;
+  Serial.printf("== fn %u: %s ==\n", fn, FN_NAME[fn]);
+
+  if (fn == FN_SRC) {
+    rfid.PCD_AntennaOff();               // 先关场，PH_INIT 结束后再开
+  } else {
+    rfid.PCD_AntennaOn();                // 读卡/写卡要场
+  }
+}
+
+void backToMenu() {
+  rfid.PCD_AntennaOff();                 // 离开功能一律关场（省电、也避免空发）
+  inMenu = true;
+  bootMenu = false;                      // 从功能返回菜单 ⇒ 不再 5 s 自动进入
+  tMenu = millis();
+  Serial.println("-- back to menu --");
+  drawMenu();
+}
+
+// 场源的"停"：只关载波，不进菜单
+void stopSrc(const char *why) {
+  rfid.PCD_AntennaOff();
+  ph = PH_STOPPED;
+  snprintf(stopWhy, sizeof stopWhy, "%s", why);
+  Serial.printf("carrier OFF (%s)\n", why);
+}
+
+// ── 按键：单击 / 双击 / 长按 ───────────────────────────────────────────────
+Ev  q[4];                              // 极小的环形队列（一次 loop 最多产 1 个事件）
+uint8_t qHead = 0, qTail = 0;
+
+void push(Ev e) {
+  uint8_t n = (qTail + 1) % 4;
+  if (n != qHead) { q[qTail] = e; qTail = n; }
+}
+
+Ev pop() {
+  if (qHead == qTail) return EV_NONE;
+  Ev e = q[qHead];
+  qHead = (qHead + 1) % 4;
+  return e;
+}
+
+Ev pollButton() {
+  static bool     down = false;
+  static bool     longFired = false;
+  static bool     pendingClick = false;  // 松开了一次，但还在等第二下（双击窗口）
+  static uint32_t tEdge = 0, tDown = 0, tShort = 0;
+
+  bool raw = (digitalRead(BTN_PIN) == LOW);
+  uint32_t now = millis();
+
+  if (raw != down && now - tEdge > DEBOUNCE_MS) {
+    tEdge = now;
+    down = raw;
+    if (down) {                          // ── 按下
+      tDown = now;
+      longFired = false;
+    } else if (!longFired) {             // ── 松开且没走过长按 ⇒ 可能是单击
+      if (pendingClick && now - tShort <= DOUBLE_MS) {
+        pendingClick = false;            // 第二下到了 ⇒ 双击
+        push(EV_DOUBLE);
+      } else {
+        pendingClick = true;
+        tShort = now;
+      }
+    }
+  }
+
+  if (down && !longFired && now - tDown >= LONG_MS) {
+    longFired = true;
+    pendingClick = false;                // 长按吃掉前面那次未决的单击
+    push(EV_LONG);
+  }
+
+  // 单击要等双击窗口过期才生效（代价：单击有 ~400 ms 延迟，可接受）
+  if (!down && pendingClick && now - tShort > DOUBLE_MS) {
+    pendingClick = false;
+    push(EV_SINGLE);
+  }
+
+  return pop();
+}
+
+// ── 菜单 ──────────────────────────────────────────────────────────────────
+void menuLoop(Ev e) {
+  if (e == EV_SINGLE) {
+    sel = (sel + 1) % FN_COUNT;          // 三项循环
+    tMenu = millis();                    // 有交互 ⇒ 5 s 自动进入重新计时
+    Serial.printf("sel -> %u\n", sel);
+    drawMenu();
+    return;
+  }
+  if (e == EV_DOUBLE) {
+    saveFn(sel);
+    enterFn(sel);
+    return;
+  }
+  if (bootMenu && millis() - tMenu >= MENU_AUTO_MS) {
+    Serial.println("menu auto-enter");
+    enterFn(sel);
+    return;
+  }
+  if (bootMenu && millis() - tDraw > 250) {   // 上电菜单要显示 5 s 倒计时 ⇒ 定时重画
+    tDraw = millis();
+    drawMenu();
+  }
+}
+
+// ── 功能 1：13.56MHz 信号源 ───────────────────────────────────────────────
+void drawSrc() {
+  char l3[24], l4[24];
+  switch (ph) {
+    case PH_INIT:
+      draw4("13.56MHz 信号源", "正在初始化…", nullptr, nullptr);
+      break;
+    case PH_RUN:
+      fmtLeft(RUN_MS - (millis() - tPhase), l3, sizeof l3);
+      snprintf(l4, sizeof l4, "剩余 %s", l3);
+      draw4("13.56MHz 信号源", "正在发射信号", l4, "单击=停 双击=菜单");
+      break;
+    case PH_STOPPED:
+      snprintf(l3, sizeof l3, "已停 %s", stopWhy);
+      draw4("13.56MHz 信号源", "载波已关闭", l3, "单击=再发射 双击=菜单");
       break;
     default:
-      rfid.PCD_AntennaOn();                      // FIELD / READ / BLANK 都要场
       break;
   }
-  Serial.printf("== mode %u: %s ==\n", mode, MODE_NAME[mode]);
-  draw();
 }
 
-void do_field() {
-  static uint8_t shown = 0;
-  if (!shown) {
-    draw("carrier ON", "no polling");
-    shown = 1;
-  }
-}
+void srcLoop(Ev e) {
+  if (e == EV_DOUBLE) { backToMenu(); return; }
 
-void do_read() {
-  static uint32_t last = 0;
-  if (millis() - last < 120) return;             // 别把 SPI 打满
-  last = millis();
-  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-
-  MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
-  char uid[3 * 10 + 1] = {0};
-  for (byte i = 0; i < rfid.uid.size && i < 10; i++) sprintf(uid + i * 3, "%02X ", rfid.uid.uidByte[i]);
-  Serial.printf("card %s UID %s\n", rfid.PICC_GetTypeName(t), uid);
-  draw(String(rfid.PICC_GetTypeName(t)).substring(0, 16), uid);
-
-  // 顺手把第 4 块前 16 字节 dump 到串口（屏放不下，留给电脑看）
-  uint8_t buf[18];
-  byte len = sizeof(buf);
-  if (rfid.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, 4, &key_default, &rfid.uid)
-      == MFRC522::STATUS_OK) {
-    if (rfid.MIFARE_Read(4, buf, &len) == MFRC522::STATUS_OK) {
-      Serial.print("blk4:");
-      for (byte i = 0; i < 16; i++) Serial.printf(" %02X", buf[i]);
-      Serial.println();
+  if (ph == PH_INIT) {
+    if (millis() - tPhase >= SRC_INIT_MS) {
+      rfid.PCD_AntennaOn();              // ★ 场从这里开始
+      ph = PH_RUN;
+      tPhase = millis();
+      Serial.println("carrier ON (CW)");
+    }
+  } else if (ph == PH_RUN) {
+    if (e == EV_SINGLE) {
+      stopSrc("手动停止");
+    } else if (millis() - tPhase >= RUN_MS) {
+      stopSrc("2分钟到");                // ★ 到点必关，别让线圈一直烤着
+    }
+  } else if (ph == PH_STOPPED) {
+    if (e == EV_SINGLE) {                // 再来一轮
+      ph = PH_INIT;
+      tPhase = millis();
+      stopWhy[0] = 0;
     }
   }
-  rfid.PICC_HaltA();
-  rfid.PCD_StopCrypto1();
+
+  if (millis() - tDraw > 200) { tDraw = millis(); drawSrc(); }
 }
 
-void do_blank() {
-  if (!blank_armed) { draw(); return; }
-  static uint32_t last = 0;
-  if (millis() - last < 300) return;
-  last = millis();
-  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
-
-  MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
-  if (t != MFRC522::PICC_TYPE_MIFARE_1K && t != MFRC522::PICC_TYPE_MIFARE_4K) {
-    Serial.printf("skip %s (only MIFARE Classic)\n", rfid.PICC_GetTypeName(t));
-    draw("not MIFARE Classic", "nothing written");
-    rfid.PICC_HaltA();
-    return;
+// ── 功能 2：读卡 ──────────────────────────────────────────────────────────
+void drawRead() {
+  char l3[24], l4[24];
+  switch (ph) {
+    case PH_RUN:
+      fmtLeft(RUN_MS - (millis() - tPhase), l3, sizeof l3);
+      snprintf(l4, sizeof l4, "读卡中 %s", l3);
+      draw4("RFID 读卡", l4, uidStr[0] ? uidStr : "等待卡片…", "单击=停 双击=菜单");
+      break;
+    case PH_STOPPED:
+      snprintf(l3, sizeof l3, "已停 %s", stopWhy);
+      draw4("RFID 读卡", l3, uidStr[0] ? uidStr : "没读到卡", "单击=再读 双击=菜单");
+      break;
+    default:
+      break;
   }
+}
+
+void readLoop(Ev e) {
+  if (e == EV_DOUBLE) { backToMenu(); return; }
+
+  if (ph == PH_RUN) {
+    if (e == EV_SINGLE) {
+      rfid.PCD_AntennaOff();
+      ph = PH_STOPPED;
+      snprintf(stopWhy, sizeof stopWhy, "手动停止");
+    } else if (millis() - tPhase >= RUN_MS) {
+      rfid.PCD_AntennaOff();
+      ph = PH_STOPPED;
+      snprintf(stopWhy, sizeof stopWhy, "2分钟到");
+    } else if (millis() - tPoll >= 120) {          // 轮询间隔别把 SPI 打满
+      tPoll = millis();
+      if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial()) {
+        MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
+        snprintf(uidStr, sizeof uidStr, "UID:%02X%02X%02X%02X",
+                 rfid.uid.uidByte[0], rfid.uid.uidByte[1],
+                 rfid.uid.uidByte[2], rfid.uid.uidByte[3]);
+        Serial.printf("card %s %s\n", rfid.PICC_GetTypeName(t), uidStr);
+
+        // 顺手把第 4 块前 16 字节打到串口（屏放不下）
+        uint8_t buf[18];
+        byte len = sizeof(buf);
+        if (rfid.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, 4, &key_default, &rfid.uid)
+            == MFRC522::STATUS_OK &&
+            rfid.MIFARE_Read(4, buf, &len) == MFRC522::STATUS_OK) {
+          Serial.print("blk4:");
+          for (byte i = 0; i < 16; i++) Serial.printf(" %02X", buf[i]);
+          Serial.println();
+        }
+        rfid.PICC_HaltA();
+        rfid.PCD_StopCrypto1();
+        tDraw = 0;                                 // 立刻重画
+      }
+    }
+  } else if (ph == PH_STOPPED && e == EV_SINGLE) {
+    rfid.PCD_AntennaOn();                          // 再读一轮
+    ph = PH_RUN;
+    tPhase = millis();
+    tPoll = millis();
+    stopWhy[0] = 0;
+    tDraw = 0;
+  }
+
+  if (millis() - tDraw > 200) { tDraw = millis(); drawRead(); }
+}
+
+// ── 功能 3：写卡（刷成空卡）───────────────────────────────────────────────
+void drawWrite() {
+  char l2[24], l3[24], l4[24];
+  switch (ph) {
+    case PH_RUN:
+      fmtLeft(RUN_MS - (millis() - tPhase), l2, sizeof l2);
+      snprintf(l4, sizeof l4, "请放卡 %s", l2);
+      draw4("RFID 写卡", "正在写卡", l4, "单击=停 双击=菜单");
+      break;
+    case PH_ASK:
+      draw4("RFID 写卡", "读到卡", uidStr, "长按1秒写空卡");
+      break;
+    case PH_WRITING:
+      draw4("RFID 写卡", "正在写卡…", "请勿移开卡片", nullptr);
+      break;
+    case PH_DONE:
+      snprintf(l2, sizeof l2, "OK %u  FAIL %u", wrOk, wrFail);
+      draw4("RFID 写卡", "写卡完成", l2, "单击=再写 双击=菜单");
+      break;
+    case PH_STOPPED:
+      snprintf(l2, sizeof l2, "已停 %s", stopWhy);
+      draw4("RFID 写卡", l2, "单击=再写 双击=菜单", nullptr);
+      break;
+    default:
+      break;
+  }
+}
+
+// 把各扇区的**数据块**写 0。★ 不写块 0、不写扇区尾 —— 写错扇区尾会把卡锁死 ✗
+void blankCard() {
+  MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
   uint8_t zeros[16] = {0};
   uint16_t blocks = (t == MFRC522::PICC_TYPE_MIFARE_1K) ? 64 : 256;
-  uint8_t ok = 0, fail = 0;
-  for (uint16_t b = 1; b < blocks; b++) {        // ★ 块 0 = 厂商块，不写
-    // ★ 扇区尾（trailer）不写：写错会把卡锁死 ✗
-    //   1K：16 个扇区 × 4 块；4K：前 32 扇区 × 4 块 ＋ 后 8 扇区 × **16** 块（别用 b%4 一刀切 ✗）
-    uint16_t trailer = (b < 128) ? ((b / 4) * 4 + 3)
-                                 : (128 + ((b - 128) / 16) * 16 + 15);
+  wrOk = wrFail = 0;
+
+  for (uint16_t b = 1; b < blocks; b++) {          // 块 0 = 厂商块，跳过
+    // 扇区尾（trailer）里有密钥和访问控制位，写错卡就废了 ⇒ 必须跳过
+    // 1K：16 个扇区 × 4 块；4K：前 32 扇区 ×4 块 ＋ 后 8 扇区 ×**16** 块
+    // ⇒ 不能用 b % 4 一刀切 ✗
+    uint16_t trailer = (b < 128) ? ((b / 4) * 4 + 3) : (128 + ((b - 128) / 16) * 16 + 15);
     if (b == trailer) continue;
+
     if (rfid.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, b, &key_default, &rfid.uid)
-        != MFRC522::STATUS_OK) { fail++; continue; }
-    if (rfid.MIFARE_Write(b, zeros, 16) == MFRC522::STATUS_OK) ok++; else fail++;
+        != MFRC522::STATUS_OK) {
+      wrFail++;
+      continue;
+    }
+    if (rfid.MIFARE_Write(b, zeros, 16) == MFRC522::STATUS_OK) wrOk++;
+    else wrFail++;
   }
-  Serial.printf("blank done: %u ok, %u fail\n", ok, fail);
-  draw("BLANK done", String(ok) + " ok / " + String(fail) + " fail");
+  Serial.printf("blank done: %u ok, %u fail\n", wrOk, wrFail);
   rfid.PICC_HaltA();
   rfid.PCD_StopCrypto1();
-  blank_armed = false;                           // 一张卡只刷一次，再刷需重新长按 ✓
 }
 
-// ── 按键（短按 = 下一个，长按 = 确认）─────────────────────────────────────
-void poll_button() {
-  static bool pressed = false, long_fired = false;
-  static uint32_t t_down = 0, t_change = 0;
-  bool raw = (digitalRead(BTN_PIN) == LOW);
+void writeLoop(Ev e) {
+  if (e == EV_DOUBLE) { backToMenu(); return; }
 
-  if (raw != pressed && millis() - t_change > DEBOUNCE_MS) {
-    t_change = millis();
-    pressed = raw;
-    if (pressed) {                               // 按下
-      t_down = millis();
-      long_fired = false;
-    } else if (!long_fired) {                    // 松开且没触发长按 ⇒ 短按
-      mode = (mode + 1) % M_COUNT;
-      save_mode();
-      enter_mode();
-    }
-    return;
+  switch (ph) {
+    case PH_RUN:
+      if (e == EV_SINGLE) {
+        rfid.PCD_AntennaOff();
+        ph = PH_STOPPED;
+        snprintf(stopWhy, sizeof stopWhy, "手动停止");
+      } else if (millis() - tPhase >= RUN_MS) {
+        rfid.PCD_AntennaOff();
+        ph = PH_STOPPED;
+        snprintf(stopWhy, sizeof stopWhy, "2分钟到");
+      } else if (millis() - tPoll >= 200) {
+        tPoll = millis();
+        if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial()) {
+          MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
+          if (t != MFRC522::PICC_TYPE_MIFARE_1K && t != MFRC522::PICC_TYPE_MIFARE_4K) {
+            Serial.printf("skip %s (only MIFARE Classic)\n", rfid.PICC_GetTypeName(t));
+            snprintf(uidStr, sizeof uidStr, "非Classic卡");
+            rfid.PICC_HaltA();
+          } else {
+            snprintf(uidStr, sizeof uidStr, "UID:%02X%02X%02X%02X",
+                     rfid.uid.uidByte[0], rfid.uid.uidByte[1],
+                     rfid.uid.uidByte[2], rfid.uid.uidByte[3]);
+            Serial.printf("card %s %s (hold to blank)\n", rfid.PICC_GetTypeName(t), uidStr);
+            ph = PH_ASK;
+          }
+          tDraw = 0;
+        }
+      }
+      break;
+
+    case PH_ASK:
+      if (e == EV_LONG) {                          // ★ 只有长按才写：不可逆
+        ph = PH_WRITING;
+        drawWrite();                               // 先把提示画出来，再阻塞几秒
+        blankCard();
+        ph = PH_DONE;
+        tDraw = 0;
+        while (pop() != EV_NONE) {}                // 丢掉写卡期间攒下的按键
+      } else if (e == EV_SINGLE) {                 // 取消本次，继续等卡
+        rfid.PICC_HaltA();
+        uidStr[0] = 0;
+        ph = PH_RUN;
+        tPoll = millis();
+        tDraw = 0;
+      }
+      break;
+
+    case PH_DONE:
+    case PH_STOPPED:
+      if (e == EV_SINGLE) {                        // 再来一轮
+        rfid.PCD_AntennaOn();
+        ph = PH_RUN;
+        tPhase = millis();
+        tPoll = millis();
+        uidStr[0] = 0;
+        stopWhy[0] = 0;
+        tDraw = 0;
+      }
+      break;
+
+    default:
+      break;
   }
-  if (pressed && !long_fired && millis() - t_down >= LONG_MS) {
-    long_fired = true;
-    if (mode == M_BLANK) {                       // 只有 BLANK 用长按
-      blank_armed = !blank_armed;
-      Serial.printf("blank armed=%d\n", blank_armed);
-      draw();
+
+  // 2 分钟到点：ASK/DONE 阶段原来没有超时 ⇒ 会一直开着场 ✗ 这里补上
+  if (ph != PH_WRITING && ph != PH_STOPPED && millis() - tPhase >= RUN_MS) {
+    rfid.PCD_AntennaOff();
+    if (ph != PH_DONE) {                 // DONE 阶段保留结果，只关场
+      ph = PH_STOPPED;
+      snprintf(stopWhy, sizeof stopWhy, "2分钟到");
     }
+    tDraw = 0;
   }
+
+  if (millis() - tDraw > 200) { tDraw = millis(); drawWrite(); }
 }
 
 // ── main ──────────────────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
-  Serial.println("\nRC522 multi-mode field source");
-  pinMode(BTN_PIN, INPUT_PULLUP);
+  Serial.println("\nRC522 脱机多用场源");
+  pinMode(BTN_PIN, INPUT_PULLUP);        // FLASH 键：内部上拉，按下为低
 
   Wire.begin(I2C_SDA, I2C_SCL);
   oled.begin();
 
-  memset(key_default.keyByte, 0xFF, sizeof(key_default.keyByte));   // 出厂默认密钥
+  memset(key_default.keyByte, 0xFF, sizeof(key_default.keyByte));   // 出厂密钥
 
   SPI.begin();
   rfid.PCD_Init();
   delay(50);
+  rfid.PCD_AntennaOff();                 // 先别发场，等用户选
   rfid.PCD_SetAntennaGain(rfid.RxGain_max);
   Serial.printf("MFRC522 version: 0x%02X\n", rfid.PCD_ReadRegister(MFRC522::VersionReg));
 
-  load_mode();
-  enter_mode();
+  loadFn();
+  tMenu = millis();
+  tDraw = 0;
+  inMenu = true;
+  bootMenu = true;
+  drawMenu();
 }
 
 void loop() {
-  poll_button();
-  switch (mode) {
-    case M_FIELD: do_field(); break;
-    case M_READ:  do_read();  break;
-    case M_BLANK: do_blank(); break;
-    default: break;                              // IDLE：什么都不做
+  Ev e = pollButton();
+
+  if (inMenu) {
+    menuLoop(e);
+    return;
+  }
+  switch (fn) {
+    case FN_SRC:   srcLoop(e);   break;
+    case FN_READ:  readLoop(e);  break;
+    case FN_WRITE: writeLoop(e); break;
+    default:       backToMenu(); break;
   }
 }
