@@ -173,6 +173,17 @@ powershell -ExecutionPolicy Bypass -File tools\find_port.ps1 -Watch
 
 已在 **esp8266 core 3.1.2 ＋ MFRC522 1.4.12 ＋ U8g2 2.36.19** 上编译通过 ✓
 
+**实机验证**（2026-12-11，`HW-364B` ＋ RC522，CH340 在 `COM9`）：
+
+```text
+RC522 脱机多用场源
+EEPROM: fn=0 (13.56MHz 信号源)     ← EEPROM 空白 ⇒ 默认第 1 项 ✓
+MFRC522 version: 0x92              ← 自检两步都过（版本 ＋ TxControlReg 回读）✓
+menu auto-enter                    ← 菜单 5 s 自动进入 ✓
+== fn 0: 13.56MHz 信号源 ==
+carrier ON (CW)                    ← 初始化 700 ms 后载波开 ✓
+```
+
 串口（**115200**）会打：`MFRC522 version: 0x92`、`EEPROM: fn=…`、`carrier ON (CW)`、
 `card …UID:…`、`blank done: N ok, M fail` —— 屏放不下的细节（块数据、失败计数）在这里看 ✓
 

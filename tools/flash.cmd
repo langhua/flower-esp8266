@@ -49,8 +49,13 @@ findstr /i /c:"fatal" /c:"error" /c:"failed" /c:"cannot open" "%LOG%" >nul && go
 
 echo.
 echo OK. Then watch the serial port with:
-echo     arduino-cli monitor -p %PORT% -c baudrate=9600
-echo Expect: "MFRC522 version: 0x92" and "Field ON (13.56 MHz CW)".
+if /i "%SKETCHNAME%"=="esp8266-rc522-modes" (
+  echo     arduino-cli monitor -p %PORT% -c baudrate=115200
+  echo Expect: RC522 banner, "EEPROM: fn=...", "MFRC522 version: 0x92", "carrier ON (CW)"
+) else (
+  echo     arduino-cli monitor -p %PORT% -c baudrate=9600
+  echo Expect: "MFRC522 version: 0x92" and "Field ON (13.56 MHz CW)".
+)
 del "%LOG%" 2>nul
 exit /b 0
 
