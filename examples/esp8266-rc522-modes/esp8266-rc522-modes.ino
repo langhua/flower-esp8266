@@ -71,6 +71,7 @@
 #define LONG_MS       1000     // 长按 ≥1 s（只有写卡确认用它）
 #define DOUBLE_MS      400     // 双击窗口；单击要等这么久才生效
 #define MENU_AUTO_MS  5000     // 上电后菜单停留多久自动进入上次功能
+#define BOOT_GUARD_MS  800     // 上电/复位后这段时间不认按键（否则复位沿会被当成一次单击）
 #define RUN_MS      120000UL   // 每个功能 2 分钟倒计时
 #define SRC_INIT_MS    700     // "正在初始化"显示时长（这期间天线是关的）
 
@@ -170,25 +171,28 @@ void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
 }
 
 void drawMenu() {
-  char title[20];
+  if (!oledOk) return;
+
+  // 布局：四项各占 12 px（基线 12/24/36/48），底部 62 一行小提示。
+  // ★ 原来"标题＋四项"把行距压到 12 但标题只隔 1 px，反白条会贴上标题 ⇒ 去掉标题行。
+  char hint[26];
   if (bootMenu) {
     uint32_t leftMs = (millis() - tMenu < MENU_AUTO_MS) ? (MENU_AUTO_MS - (millis() - tMenu)) : 0;
-    snprintf(title, sizeof title, "选择功能 %u s", (unsigned)((leftMs + 999) / 1000));
+    snprintf(hint, sizeof hint, "%u s 后自动进入", (unsigned)((leftMs + 999) / 1000));
   } else {
-    snprintf(title, sizeof title, "选择功能");
+    snprintf(hint, sizeof hint, "单击换 双击进");
   }
 
-  if (!oledOk) return;
   u8g2_ClearBuffer(&u8g2);
   u8g2_SetFontMode(&u8g2, 1);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
-  u8g2_DrawUTF8(&u8g2, 0, 10, title);
-  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 23 + i * 12, FN_NAME[i]);
+  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 12 + i * 12, FN_NAME[i]);
+  u8g2_DrawUTF8(&u8g2, 0, 62, hint);
 
   // 单色屏没有颜色 ⇒ 高亮用反白条（XOR 只翻这一条，字变成黑底白字）
   u8g2_SetDrawColor(&u8g2, 2);
-  u8g2_DrawBox(&u8g2, 0, 23 + sel * 12 - 10, 128, 12);
+  u8g2_DrawBox(&u8g2, 0, 12 + sel * 12 - 11, 128, 13);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SendBuffer(&u8g2);
 }
@@ -325,6 +329,27 @@ Ev pollButton() {
 
   bool raw = (digitalRead(BTN_PIN) == LOW);
   uint32_t now = millis();
+
+  // ★ 上电/复位后要先"看到按键松开并稳定 300 ms"才开始认事件。
+  //   原因：复位瞬间 DTR/RTS 会把 GPIO0 拉低约 1 s，直接按 800 ms 一刀切仍会漏到
+  //   一次"按下→松开"⇒ 被当成单击，高亮项被挪一格（实测日志每次复位都有 sel -> 1）
+  static bool armed = false;
+  static uint32_t tReleased = 0;
+  if (!armed) {
+    if (!raw) {
+      if (tReleased == 0) tReleased = now;
+      else if (now > BOOT_GUARD_MS && now - tReleased > 300) {
+        armed = true;
+        down = false;
+        longFired = false;
+        pendingClick = false;
+        tEdge = now;
+      }
+    } else {
+      tReleased = 0;
+    }
+    return EV_NONE;
+  }
 
   if (raw != down && now - tEdge > DEBOUNCE_MS) {
     tEdge = now;

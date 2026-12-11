@@ -235,6 +235,32 @@ carrier ON (CW)                    ← 初始化 700 ms 后载波开 ✓
 串口（**115200**）会打：`MFRC522 version: 0x92`、`EEPROM: fn=…`、`carrier ON (CW)`、
 `card …UID:…`、`blank done: N ok, M fail` —— 屏放不下的细节（块数据、失败计数）在这里看 ✓
 
+### ⚠ 读串口请用 `tools/serial_log.py`，别随便找个串口工具
+
+**踩过的坑**：这块板的 `DTR→GPIO0`、`RTS→EN`（标准 NodeMCU 自动复位电路）。
+有些终端（含 .NET `SerialPort` 的默认用法）**打开端口时会改 DTR**，GPIO0 被拉低 ⇒
+芯片停在**下载模式**：屏还亮着、板子"像在跑"，但串口**一个字节都收不到** ✗ ——
+极易误判成 TX 断线/虚焊。
+
+```bat
+pip install pyserial
+python tools\serial_log.py COM10            :: 收 15 秒
+python tools\serial_log.py COM10 -t 60      :: 收 60 秒
+python tools\serial_log.py COM10 -r         :: 先复位一次，能看到启动日志
+```
+
+脚本在 `open()` **之前**就把 `dtr/rts` 设为 `False`，全程不动这两根线 ✓。
+
+### 改了中文文案？先跑字形检查
+
+```bat
+python tools\check_glyphs.py
+```
+
+字库 `u8g2_font_wqy12_t_gb2312a` 只是 GB2312 的一个**子集**，缺字形时**编译不会报错、
+屏上只是空白** ✗。本项目已踩过两次（`chinese1` 缺 28 字、全角括号缺失），
+所以每次改文案都跑一遍（退出码 0 = 全有）。
+
 ## 为什么不用"刷卡选模式"（考虑过，否决 ✓）
 
 刷卡看着更酷，也用不着按键，但**模式选择器不能依赖被测子系统** ✗：
