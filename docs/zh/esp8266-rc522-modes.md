@@ -8,6 +8,12 @@
 代码：[`examples/esp8266-rc522-modes/esp8266-rc522-modes.ino`](../../examples/esp8266-rc522-modes/esp8266-rc522-modes.ino)
 
 ## ★ 必须先改一处接线
+
+![ESP8266 + RC522 接线图](../images/esp8266-rc522-field-on.png)
+
+> 图里**上＝面包板版**（台架）、**下＝万能板版**（脱机最终形态）。
+> 图源 [`fritzing/ESP8266-RC522.fzz`](../../fritzing/ESP8266-RC522.fzz)；接线与本页要求一致（**RST 走 D0** ✓）。
+
 **RC522 的 RST 不能接 D3** ✗ —— 这块板的 **D3 = GPIO0 = 板载 FLASH 键**，
 RST 挂上去的结果是"一按 FLASH，RC522 就被复位"。
 

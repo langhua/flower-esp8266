@@ -21,7 +21,13 @@
 
 ### 接线
 
-与 [ESP8266 RC522读卡](esp8266-rc522-onenet-mqtts.md) 完全相同：
+与 [ESP8266 RC522读卡](esp8266-rc522-onenet-mqtts.md) 基本相同（**RST 见下面的说明**）：
+
+![ESP8266 + RC522 接线图](../images/esp8266-rc522-field-on.png)
+
+> 图源：[`fritzing/ESP8266-RC522.fzz`](../../fritzing/ESP8266-RC522.fzz)（Fritzing 面包板视图截图）。
+> 图里两块板：**上＝面包板版**（台架用）、**下＝万能板版**（脱机最终形态，飞线连接）。
+> 注意 Fritzing 自己的 SVG 导出会丢掉这两个模块的本体图形（只留针脚），所以这张图是用**截图**做的 ✓。
 
 | RC522 | ESP8266 | GPIO |
 |---|---|---|
