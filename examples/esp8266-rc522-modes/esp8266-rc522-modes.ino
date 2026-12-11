@@ -6,14 +6,20 @@
  *   换成带 OLED 的板子（HW-364B）后可以**独立工作**：功能/状态都在屏上、不用串口 ✓；
  *   顺手把"读卡""写卡"也做进来，台架上就不用两台设备 ✓。
  *
- * ★★ 接线必须改一处（否则一按 FLASH 就把 RC522 复位 ✗）：
- *      RC522 RST 原来接 D3 —— **D3 就是 GPIO0 = 板载 FLASH 键** ✗
- *      ⇒ RST 改接 **D0（GPIO16）**，把 GPIO0 让给按键 ✓
+ * ★★ 为什么 RC522 用**软件 SPI**：
+ *      这块 HW-364B 的板载 OLED 焊在 **D5/D6（GPIO14/GPIO12）** 上，而 ESP8266 的硬件
+ *      SPI 固定就是 GPIO12/13/14/15（不能重映射）⇒ 想用板载屏，RC522 就不能走硬件 SPI。
+ *      做法：把公有领域(UNLICENSE)的 RC522Soft 库复制到本目录，只把那 4 个寄存器读写
+ *      函数的 SPI 调用换成位操作（见 RC522Soft.cpp 里的 [soft-SPI patch]）⇒ RC522 可以
+ *      接任意空闲脚 ✓，SPI 速率约几百 kHz，读卡/写卡完全够用。
  *
- *      RC522  SDA(SS) → D8 (GPIO15)      RC522  RST   → D0 (GPIO16)  ★ 从 D3 挪过来
- *      RC522  SCK     → D5 (GPIO14)      RC522  3.3V  → 3V3 ；GND → G
- *      RC522  MOSI    → D7 (GPIO13)      板载 OLED    → D1(SCL)/D2(SDA)，板上已连好 ✓
- *      RC522  MISO    → D6 (GPIO12)      板载 FLASH 键 → GPIO0（内部上拉，按下为低）
+ *      接线（★ 与旧版完全不同，按这张表重接）：
+ *        RC522  SDA(SS) → D1 (GPIO5)      板载 OLED → D5/D6（板内已连好，不用管）
+ *        RC522  SCK     → D2 (GPIO4)      板载 FLASH 键 → GPIO0（内部上拉，按下为低）
+ *        RC522  MOSI    → D4 (GPIO2)      串口 TX → USB（调试日志，115200）
+ *        RC522  MISO    → D0 (GPIO16)
+ *        RC522  RST     → **3V3**（不占引脚；库用软复位）
+ *        RC522  3.3V    → 3V3 ；GND → G
  *
  * 交互（只用板上那颗 FLASH 键）：
  *   上电 / 按 RST        → 功能菜单三选一，高亮 = EEPROM 里上次选的那个；
@@ -24,7 +30,8 @@
  *   长按（≥1 s）          → 只用于"写卡确认" —— 不可逆的动作**不能**挂在单击上 ✗
  *                          （单击要等 400 ms 判双击，误触代价是刷掉一张卡）
  *
- * 三个功能，都有 **2 分钟倒计时**，超时自动停（载波/轮询都关），按单击再来一轮： *   FN_SRC   13.56MHz 信号源：开天线后**绝不轮询** ⇒ 连续 CW，给谐振电容 A/B 用
+ * 三个功能，都有 **2 分钟倒计时**，超时自动停（载波/轮询都关），按单击再来一轮：
+ *   FN_SRC   13.56MHz 信号源：开天线后**绝不轮询** ⇒ 连续 CW，给谐振电容 A/B 用
  *   FN_READ  读卡：屏上显示类型 + UID（第 4 块内容打到串口）
  *   FN_WRITE 写卡：读到 MIFARE Classic → 显示 UID → **长按 1 s** 确认 → 把各扇区
  *            **数据块**写 0（即"空卡"）
@@ -39,23 +46,25 @@
  * 硬件自检（脱机用必须能看出来 ✗→✓）：
  *   上电读 VersionReg ＋ 回读 TxControlReg（验证"写"也通）⇒ 不过就整屏报错并每 1 s 重试；
  *   运行中每 2 s 复查一次，掉线立刻关场并跳错误页，绝不让"正在发射"挂着骗人 ✓
- *   ★ 库的坑：MFRC522::PCD_Init() 结尾自己会 PCD_AntennaOn() ⇒ 该关场的地方都要显式关 ✗→✓
+ *   ★ 库的坑：RC522Soft::PCD_Init() 结尾自己会 PCD_AntennaOn() ⇒ 该关场的地方都要显式关 ✗→✓
  *
- * 库：MFRC522（miguelbalboa/rfid）＋ U8g2
+ * 库：RC522Soft（本目录内的软 SPI 改版）＋ U8g2
  */
 
-#include <SPI.h>
-#include <MFRC522.h>
+#include "RC522Soft.h"          // ★ 本目录里的软 SPI 改版（不是 Arduino 库里那份）
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <EEPROM.h>
 
 // ── 引脚 ───────────────────────────────────────────────────────────────────
-#define SS_PIN   D8            // GPIO15
-#define RST_PIN  D0            // GPIO16  ★ 不是 D3（D3 = GPIO0 = FLASH 键）
+#define SS_PIN   D1            // GPIO5   软 SPI 片选
+#define SCK_PIN  D2            // GPIO4   软 SPI 时钟
+#define MOSI_PIN D4            // GPIO2   软 SPI 出
+#define MISO_PIN D0            // GPIO16  软 SPI 入
 #define BTN_PIN  0             // 板载 FLASH 键（按下 = LOW）
-#define I2C_SDA  D2            // GPIO4
-#define I2C_SCL  D1            // GPIO5
+// RC522 的 RST 接 3V3 ⇒ 不占引脚，库走软复位
+#define RST_PIN  RC522Soft::UNUSED_PIN
+// 板载 OLED：I²C 在 D6/D5（GPIO12/GPIO14），上电自动试两种线序 ＋ 0x3C/0x3D
 
 // ── 交互参数 ───────────────────────────────────────────────────────────────
 #define DEBOUNCE_MS     30     // 机械抖动
@@ -85,18 +94,22 @@ enum Ph { PH_INIT, PH_RUN, PH_ASK, PH_WRITING, PH_DONE, PH_STOPPED };
 // ── 按键事件（声明放在文件前部：Arduino 会把函数原型插在第一个函数前，类型必须先可见）──
 enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 
-// ── 屏（★ 外接 4 线 I²C 屏到 D1/D2；板载那块在 D5/D6，和 RC522 抢 SPI 脚用不了）──
-//   0.96" SSD1306 与 1.3" SH1106 只是初始化不同：换屏时改下面这一行
+// ── 屏（板载 SSD1306：D6/D5 = GPIO12/GPIO14，和软 SPI 的 RC522 不再抢脚 ✓）──
+//   用 C API 而不是类：线序（谁是 SDA）和地址 0x3C/0x3D 都要运行时探测
+//   屏幕换成 1.3" SH1106 时把 OLED_SH1106 改成 1
 #define OLED_SH1106 0
-MFRC522 rfid(SS_PIN, RST_PIN);
-#if OLED_SH1106
-U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
-#else
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
-#endif
+#define OLED_PIN_A 12          // GPIO12 = D6
+#define OLED_PIN_B 14          // GPIO14 = D5
 
-MFRC522::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
-uint8_t oledAddr = 0x3C;              // 0x3C / 0x3D 上电自动探测
+RC522Soft rfid(SS_PIN, RST_PIN, SCK_PIN, MOSI_PIN, MISO_PIN);
+
+u8g2_t   u8g2;                 // 屏对象
+bool     oledOk  = false;      // 探测到屏没有
+uint8_t  oledAddr = 0;         // 0x3C / 0x3D
+uint8_t  oledSda = OLED_PIN_A; // 探测出来的线序
+uint8_t  oledScl = OLED_PIN_B;
+
+RC522Soft::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
 
 bool     inMenu     = true;           // true = 在功能菜单
 bool     bootMenu   = true;           // 这次菜单是不是刚上电（决定要不要 5 s 自动进入）
@@ -143,15 +156,16 @@ void saveFn(uint8_t f) {
 // ── 屏 ────────────────────────────────────────────────────────────────────
 void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
            const char *l4 = nullptr) {
-  oled.clearBuffer();
-  oled.setFontMode(1);                 // 透明背景
-  oled.setDrawColor(1);
-  oled.setFont(u8g2_font_wqy12_t_gb2312a);
-  oled.drawUTF8(0, 12, l1);
-  if (l2) oled.drawUTF8(0, 26, l2);
-  if (l3) oled.drawUTF8(0, 40, l3);
-  if (l4) oled.drawUTF8(0, 54, l4);
-  oled.sendBuffer();
+  if (!oledOk) return;                 // 屏没探测到就什么都不画（功能照常跑）
+  u8g2_ClearBuffer(&u8g2);
+  u8g2_SetFontMode(&u8g2, 1);          // 透明背景
+  u8g2_SetDrawColor(&u8g2, 1);
+  u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
+  u8g2_DrawUTF8(&u8g2, 0, 12, l1);
+  if (l2) u8g2_DrawUTF8(&u8g2, 0, 26, l2);
+  if (l3) u8g2_DrawUTF8(&u8g2, 0, 40, l3);
+  if (l4) u8g2_DrawUTF8(&u8g2, 0, 54, l4);
+  u8g2_SendBuffer(&u8g2);
 }
 
 void drawMenu() {
@@ -163,18 +177,19 @@ void drawMenu() {
     snprintf(title, sizeof title, "选择功能");
   }
 
-  oled.clearBuffer();
-  oled.setFontMode(1);
-  oled.setDrawColor(1);
-  oled.setFont(u8g2_font_wqy12_t_gb2312a);
-  oled.drawUTF8(0, 12, title);
-  for (uint8_t i = 0; i < FN_COUNT; i++) oled.drawUTF8(4, 26 + i * 14, FN_NAME[i]);
+  if (!oledOk) return;
+  u8g2_ClearBuffer(&u8g2);
+  u8g2_SetFontMode(&u8g2, 1);
+  u8g2_SetDrawColor(&u8g2, 1);
+  u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
+  u8g2_DrawUTF8(&u8g2, 0, 12, title);
+  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 26 + i * 14, FN_NAME[i]);
 
   // 单色屏没有颜色 ⇒ 高亮用反白条（XOR 只翻这一条，字变成黑底白字）
-  oled.setDrawColor(2);
-  oled.drawBox(0, 26 + sel * 14 - 12, 128, 14);
-  oled.setDrawColor(1);
-  oled.sendBuffer();
+  u8g2_SetDrawColor(&u8g2, 2);
+  u8g2_DrawBox(&u8g2, 0, 26 + sel * 14 - 12, 128, 14);
+  u8g2_SetDrawColor(&u8g2, 1);
+  u8g2_SendBuffer(&u8g2);
 }
 
 // mm:ss
@@ -192,14 +207,14 @@ void fmtLeft(uint32_t msLeft, char *out, size_t n) {
 bool probeRc522() {
   rfid.PCD_Init();
   delay(20);
-  rfidVer = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  rfidVer = rfid.PCD_ReadRegister(RC522Soft::VersionReg);
   if (rfidVer == 0x00 || rfidVer == 0xFF) {
     snprintf(errDetail, sizeof errDetail, "版本号 0x%02X", rfidVer);
     rfid.PCD_AntennaOff();             // PCD_Init() 结尾会自己开天线，失败也要关掉
     return false;
   }
   rfid.PCD_AntennaOn();
-  byte tx = rfid.PCD_ReadRegister(MFRC522::TxControlReg);
+  byte tx = rfid.PCD_ReadRegister(RC522Soft::TxControlReg);
   rfid.PCD_AntennaOff();
   if ((tx & 0x03) != 0x03) {           // TX1RFEn / TX2RFEn 没置上 ⇒ MOSI 或 RST 有问题
     snprintf(errDetail, sizeof errDetail, "天线位 0x%02X", tx);
@@ -447,7 +462,7 @@ void readLoop(Ev e) {
     } else if (millis() - tPoll >= 120) {          // 轮询间隔别把 SPI 打满
       tPoll = millis();
       if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial()) {
-        MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
+        RC522Soft::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
         snprintf(uidStr, sizeof uidStr, "UID:%02X%02X%02X%02X",
                  rfid.uid.uidByte[0], rfid.uid.uidByte[1],
                  rfid.uid.uidByte[2], rfid.uid.uidByte[3]);
@@ -456,9 +471,9 @@ void readLoop(Ev e) {
         // 顺手把第 4 块前 16 字节打到串口（屏放不下）
         uint8_t buf[18];
         byte len = sizeof(buf);
-        if (rfid.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, 4, &key_default, &rfid.uid)
-            == MFRC522::STATUS_OK &&
-            rfid.MIFARE_Read(4, buf, &len) == MFRC522::STATUS_OK) {
+        if (rfid.PCD_Authenticate(RC522Soft::PICC_CMD_MF_AUTH_KEY_A, 4, &key_default, &rfid.uid)
+            == RC522Soft::STATUS_OK &&
+            rfid.MIFARE_Read(4, buf, &len) == RC522Soft::STATUS_OK) {
           Serial.print("blk4:");
           for (byte i = 0; i < 16; i++) Serial.printf(" %02X", buf[i]);
           Serial.println();
@@ -510,9 +525,9 @@ void drawWrite() {
 
 // 把各扇区的**数据块**写 0。★ 不写块 0、不写扇区尾 —— 写错扇区尾会把卡锁死 ✗
 void blankCard() {
-  MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
+  RC522Soft::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
   uint8_t zeros[16] = {0};
-  uint16_t blocks = (t == MFRC522::PICC_TYPE_MIFARE_1K) ? 64 : 256;
+  uint16_t blocks = (t == RC522Soft::PICC_TYPE_MIFARE_1K) ? 64 : 256;
   wrOk = wrFail = 0;
 
   for (uint16_t b = 1; b < blocks; b++) {          // 块 0 = 厂商块，跳过
@@ -522,12 +537,12 @@ void blankCard() {
     uint16_t trailer = (b < 128) ? ((b / 4) * 4 + 3) : (128 + ((b - 128) / 16) * 16 + 15);
     if (b == trailer) continue;
 
-    if (rfid.PCD_Authenticate(MFRC522::PICC_CMD_MF_AUTH_KEY_A, b, &key_default, &rfid.uid)
-        != MFRC522::STATUS_OK) {
+    if (rfid.PCD_Authenticate(RC522Soft::PICC_CMD_MF_AUTH_KEY_A, b, &key_default, &rfid.uid)
+        != RC522Soft::STATUS_OK) {
       wrFail++;
       continue;
     }
-    if (rfid.MIFARE_Write(b, zeros, 16) == MFRC522::STATUS_OK) wrOk++;
+    if (rfid.MIFARE_Write(b, zeros, 16) == RC522Soft::STATUS_OK) wrOk++;
     else wrFail++;
   }
   Serial.printf("blank done: %u ok, %u fail\n", wrOk, wrFail);
@@ -551,8 +566,8 @@ void writeLoop(Ev e) {
       } else if (millis() - tPoll >= 200) {
         tPoll = millis();
         if (rfid.PICC_IsNewCardPresent() && rfid.PICC_ReadCardSerial()) {
-          MFRC522::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
-          if (t != MFRC522::PICC_TYPE_MIFARE_1K && t != MFRC522::PICC_TYPE_MIFARE_4K) {
+          RC522Soft::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
+          if (t != RC522Soft::PICC_TYPE_MIFARE_1K && t != RC522Soft::PICC_TYPE_MIFARE_4K) {
             Serial.printf("skip %s (only MIFARE Classic)\n", rfid.PICC_GetTypeName(t));
             snprintf(uidStr, sizeof uidStr, "非Classic卡");
             rfid.PICC_HaltA();
@@ -616,32 +631,51 @@ void writeLoop(Ev e) {
 }
 
 // ── main ──────────────────────────────────────────────────────────────────
-uint8_t i2cFindOled() {                // 0x3C / 0x3D 都试一遍（不同模块跳线不同）
-  for (uint8_t a = 0x3C; a <= 0x3D; a++) {
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) return a;
+// 板载屏的 I²C 线序（GPIO12/14 谁是 SDA）和地址 0x3C/0x3D 都要试出来
+void oledInit() {
+  const uint8_t cand[2][2] = { { OLED_PIN_A, OLED_PIN_B }, { OLED_PIN_B, OLED_PIN_A } };
+  for (uint8_t i = 0; i < 2 && !oledOk; i++) {
+    Wire.begin(cand[i][0], cand[i][1]);
+    for (uint8_t a = 0x3C; a <= 0x3D; a++) {
+      Wire.beginTransmission(a);
+      if (Wire.endTransmission() == 0) {
+        oledAddr = a;
+        oledSda = cand[i][0];
+        oledScl = cand[i][1];
+        oledOk = true;
+        break;
+      }
+    }
   }
-  return 0;
+  if (!oledOk) {                        // 屏不通不影响发场/读卡，只在串口提示
+    Serial.println("OLED: nothing on GPIO12/14 (0x3C/0x3D) -> screen stays dark");
+    return;
+  }
+  Serial.printf("OLED: 0x%02X  SDA=GPIO%u  SCL=GPIO%u\n", oledAddr, oledSda, oledScl);
+
+#if OLED_SH1106
+  u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+#else
+  u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+#endif
+  u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_CLOCK, oledScl);
+  u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_DATA, oledSda);
+  u8g2_SetI2CAddress(&u8g2, (uint8_t)(oledAddr << 1));
+  u8g2_InitDisplay(&u8g2);
+  u8g2_SetPowerSave(&u8g2, 0);
+  u8g2_ClearBuffer(&u8g2);
+  u8g2_SendBuffer(&u8g2);
 }
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\nRC522 脱机多用场源");
+  Serial.println("\nRC522 脱机多用场源（软 SPI）");
   pinMode(BTN_PIN, INPUT_PULLUP);        // FLASH 键：内部上拉，按下为低
 
-  Wire.begin(I2C_SDA, I2C_SCL);
-  oledAddr = i2cFindOled();
-  if (oledAddr) {
-    oled.setI2CAddress(oledAddr << 1);   // U8g2 要 8 位地址
-    Serial.printf("OLED: found 0x%02X\n", oledAddr);
-  } else {
-    Serial.println("OLED: nothing at 0x3C/0x3D -> screen stays dark (check SDA/SCL/VCC)");
-  }
-  oled.begin();
+  oledInit();
 
   memset(key_default.keyByte, 0xFF, sizeof(key_default.keyByte));   // 出厂密钥
 
-  SPI.begin();
 
   loadFn();
   tMenu = millis();
@@ -652,12 +686,12 @@ void setup() {
   if (!probeRc522()) {                   // ★ 没接上就上屏报错，而不是"假装在发场"
     hwError = true;                      // errDetail 已由 probeRc522 填好
     tHwRetry = millis();
-    Serial.printf("MFRC522 ERROR: %s\n", errDetail);
+    Serial.printf("RC522Soft ERROR: %s\n", errDetail);
     drawHwError();
   } else {
     rfid.PCD_AntennaOff();               // 先别发场，等用户选
     rfid.PCD_SetAntennaGain(rfid.RxGain_max);
-    Serial.printf("MFRC522 version: 0x%02X\n", rfidVer);
+    Serial.printf("RC522Soft version: 0x%02X\n", rfidVer);
     drawMenu();
   }
 }
@@ -673,7 +707,7 @@ void loop() {
   // 运行中复查：接线被扯掉时屏上要立刻能看出来，别让"正在发射"一直挂着
   if (millis() - tHealth > HEALTH_MS) {
     tHealth = millis();
-    uint8_t v = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+    uint8_t v = rfid.PCD_ReadRegister(RC522Soft::VersionReg);
     if (v == 0x00 || v == 0xFF) {
       enterHwError("运行中失联", v);
       return;
