@@ -77,19 +77,20 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 （要量产外壳时才用到 STEP / 模具那一段，见 [blender2step](https://github.com/langhua/blender2step)）。
 
 ```mermaid
+%%{init: {"flowchart": {"htmlLabels": false, "wrappingWidth": 240}} }%%
 flowchart LR
     H["★ Inkscape ★<br/>元件图形"] -.->|SVG| A
-    I["fritzing-parts-langhua<br/>开源元件库"] -.->|SVG| A
-    A["★ Fritzing ★<br/>电路设计<br/>（原理图 / 面包板图）"]
-    A -->|Gerber RS-274X| B["PCB 工厂<br/>打样双面板"]
-    A -->|PNP 文件| C["pnp2cpl<br/>格式转换"] -->|CSV 装配文件| B
-    A -->|Gerber RS-274X| D["FritzingToBlender<br/>导入 Blender"] --> E
-    E["★ Blender ★<br/>外壳 / 治具建模"]
-    E -->|STL| P["3D 打印<br/>台架治具 · 试装件 · 玩具外壳"]
-    E -->|blender2step| F["blender2step<br/>导出 STEP<br/>（选装）"] -->|STEP| G["★ FreeCAD ★<br/>验证 STEP<br/>（选装）"] -->|STEP| M["模具工厂<br/>（本仓不需要）"]
+    I["fritzing-parts-langhua<br/>元件库"] -.->|SVG| A
+    A["★ Fritzing ★<br/>电路设计<br/>原理图 · 面包板图"]
+    A -->|Gerber| B["PCB 工厂<br/>打样双面板"]
+    A -->|PNP| C["pnp2cpl<br/>格式转换"] -->|CSV| B
+    A -->|Gerber| D["FritzingToBlender<br/>导入 Blender"] --> E
+    E["★ Blender ★<br/>外壳 · 治具"]
+    E -->|STL| P["3D 打印<br/>治具 · 试装件"]
+    E -->|blender2step| F["blender2step<br/>导出 STEP<br/>选装"] -->|STEP| G["★ FreeCAD ★<br/>验证 STEP<br/>选装"] -->|STEP| M["模具厂<br/>本仓不用"]
     J["★ OpenCASCADE ★"] -.->|支撑| F
     J -.->|支撑| G
-    K["★ arduino-cli ★<br/>编译 / 烧录<br/>tools\flash.cmd"] -.->|hex / 串口| N["台架<br/>面包板 + 万用表 / 示波器<br/>nanoVNA / tinySA / 逻辑分析仪"]
+    K["★ arduino-cli ★<br/>编译 · 烧录"] -.->|hex · 串口| N["台架验证<br/>面包板<br/>万用表 · 示波器"]
     B -.-> N
     P -.-> N
     style E fill:#f9a825,stroke:#333,stroke-width:2px,color:#000
@@ -105,7 +106,7 @@ flowchart LR
 | **外壳 / 治具** | [FritzingToBlender](https://github.com/langhua/FritzingToBlender) → **Blender** | 板子直接导进 Blender ⇒ 外壳、**台架治具**都在这里建模 |
 | **打印件出口** | **Blender → STL → 切片** | ★ 本仓的终点：自己打，**不进模具链** |
 | 固件 | **arduino-cli** | `tools\flash.cmd COMx` 一条命令编译＋烧录（见下）|
-| 台架验证 | 万用表 / 示波器 / nanoVNA / tinySA / 逻辑分析仪 | 电路对不对，靠这里判定 |
+| 台架验证 | 面包板 ＋ 万用表 ＋ 示波器 | 电路对不对，靠这里判定 ✓（本仓不涉及 nanoVNA / tinySA）|
 | （选装）量产外壳 | blender2step → FreeCAD → 模具厂 | 本仓用不到 ✗ |
 
 > ★ **打印件的两条出口别混**：量产外壳走 **STEP → 模具**；台架治具/试装件走 **STL → 自己打**。
