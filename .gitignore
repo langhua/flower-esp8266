@@ -34,3 +34,7 @@
 
 # 界面预览器（tools/preview_ui.py）的输出
 /tools/out/
+
+# Python 缓存
+__pycache__/
+*.pyc
