@@ -31,3 +31,6 @@
 *.out
 *.app
 /.project
+
+# 界面预览器（tools/preview_ui.py）的输出
+/tools/out/

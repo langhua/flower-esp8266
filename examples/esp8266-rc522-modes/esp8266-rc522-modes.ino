@@ -102,8 +102,15 @@ enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 #define OLED_PIN_A 12          // GPIO12 = D6
 #define OLED_PIN_B 14          // GPIO14 = D5
 
-// ── 帧调度（软 I²C 整屏要 185 ms，必须拆成"每 loop 只发 1 页"，见 frameStep）──
+// ── 帧调度 ────────────────────────────────────────────────────────────────
+//   软 I²C 整屏 1024 字节要 ~230 ms，一次发完这段时间按键完全采不到（OneButton 靠 tick
+//   采样）⇒ 拆成 8 行图块（每行 128 字节 ≈ 28 ms），每 loop 只发一行，中间回去采按键。
+//   注意：**画**仍然画进整屏缓冲（和以前一样的绝对坐标），只有"发送"是分行的，
+//   所以不会像 U8g2 分页模式那样跟页裁剪/页地址纠缠。
 enum FrameKind { FK_NONE = 0, FK_LINES, FK_MENU };
+#define TILE_ROWS 8              // 128x64 屏 = 8 行图块
+#define MENU_TOP   12            // 菜单第一行基线
+#define MENU_PITCH 13            // 菜单行距（汉字点阵 11 px ⇒ 13 留 2 px 空隙）
 
 RC522Soft rfid(SS_PIN, RST_PIN, SCK_PIN, MOSI_PIN, MISO_PIN);
 
@@ -114,8 +121,9 @@ uint8_t   oledSda = OLED_PIN_A; // 探测出来的线序
 uint8_t   oledScl = OLED_PIN_B;
 char      frameLine[4][26];    // 四行文字（画之前先拷进来：调用点的缓冲区是局部的）
 FrameKind frameKind  = FK_NONE;
-bool      frameDirty = false;  // 有新内容要发
+bool      frameDirty = false;  // 有新内容要画/发
 bool      frameBusy  = false;  // 一帧还没发完
+uint8_t   sendRow    = 0;      // 正在发第几行图块
 bool      refreshArmed = false;// 帧发完后要补发一遍（防偶发漏收，见 frameStep）
 uint32_t  tFrameDone = 0;      // 上一帧发完的时刻
 uint8_t   i2cNack    = 0;      // 本次传输里有没有字节没被 ACK（见 u8x8_byte_ack_i2c）
@@ -199,11 +207,13 @@ void drawFrameContent() {
 
   if (frameKind != FK_MENU) {
     for (uint8_t i = 0; i < 4; i++)
-      if (frameLine[i][0]) u8g2_DrawUTF8(&u8g2, 0, 12 + i * 14, frameLine[i]);
+      if (frameLine[i][0]) u8g2_DrawUTF8(&u8g2, 2, 12 + i * 14, frameLine[i]);   // 左边留 2 px，别贴屏边
     return;
   }
 
-  // 菜单布局：四项各占 12 px（基线 12/24/36/48），底部 62 一行小提示。
+  // 菜单布局：行距 13 px（基线 12/25/38/51），底部 63 一行小提示。
+  // ★ 汉字点阵是 11x11（advance 12），行距给到 13 才不会一项贴着上一项；
+  //   12 px 行距时字形之间只剩 1 px，看着像"字都糊在一起"。
   // ★ 原来"标题＋四项"把行距压到 12 但标题只隔 1 px，反白条会贴上标题 ⇒ 去掉标题行。
   char hint[26];
   if (bootMenu) {
@@ -214,50 +224,46 @@ void drawFrameContent() {
   }
   for (uint8_t i = 0; i < FN_COUNT; i++) {
     if (i == sel) continue;
-    u8g2_DrawUTF8(&u8g2, 4, 12 + i * 12, FN_NAME[i]);
+    u8g2_DrawUTF8(&u8g2, 4, MENU_TOP + i * MENU_PITCH, FN_NAME[i]);
   }
-  u8g2_DrawUTF8(&u8g2, 0, 62, hint);
+  u8g2_DrawUTF8(&u8g2, 2, 63, hint);
 
   // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
   //   XOR（setDrawColor(2)）依赖屏上现有像素，一旦某帧没刷新干净就会叠出残影、
   //   每刷一轮更乱（实测：出现两条并排的高亮带、字被切一半）⇒ 改成显式填色 ✓
-  u8g2_SetDrawColor(&u8g2, 1);                                  // 框高 11、比行距矮 1 px，
-  u8g2_DrawBox(&u8g2, 0, 12 + sel * 12 - 10, 128, 11);         // 免得贴上上面那一项的底边
+  u8g2_SetDrawColor(&u8g2, 1);
+  u8g2_DrawBox(&u8g2, 0, MENU_TOP + sel * MENU_PITCH - 10, 128, 11);
   u8g2_SetDrawColor(&u8g2, 0);
-  u8g2_DrawUTF8(&u8g2, 4, 12 + sel * 12, FN_NAME[sel]);
+  u8g2_DrawUTF8(&u8g2, 4, MENU_TOP + sel * MENU_PITCH, FN_NAME[sel]);
   u8g2_SetDrawColor(&u8g2, 1);
 }
 
-// 每 loop 推一页；有新内容就从头开一帧
-// ★ 一页传输出错（有字节没被 ACK）就整帧重来：宁可多刷一遍，也不要在屏上留半截画面
+// 每 loop 发一行图块；有新内容就先把整屏画进缓冲，再从头一行一行发
+// ★ 某一行传输里只要有字节没被 ACK，就重发这一行（不是整帧），最多 3 次
 void frameStep() {
   if (!oledOk) { frameDirty = false; return; }
   if (!frameBusy) {
     if (!frameDirty) {
-      // 内容稳定 250 ms 后再补发一遍：万一某一页在物理层被静默漏收，这一遍能盖回来
+      // 内容稳定 250 ms 后再补发一遍：万一某一行在物理层被静默漏收，这一遍能盖回来
       if (!(refreshArmed && millis() - tFrameDone > 250)) return;
       refreshArmed = false;
     }
     frameDirty = false;
     frameBusy  = true;
-    i2cNack = 0;
-    u8g2_FirstPage(&u8g2);
-    drawFrameContent();
-    return;
+    sendRow    = 0;
+    u8g2_ClearBuffer(&u8g2);
+    drawFrameContent();                 // 整屏画进缓冲（绝对坐标，画法和以前一样）
   }
-  bool more = u8g2_NextPage(&u8g2);     // 发掉当前页，前进到下一页
-  if (i2cNack) {                        // 这一页没送对 ⇒ 放弃本帧，从头重发
+
+  for (uint8_t attempt = 0; attempt < 3; attempt++) {
     i2cNack = 0;
-    frameBusy  = false;
-    frameDirty = true;
-    refreshArmed = false;               // 重发本身就是这一版内容的第二遍
+    u8g2_UpdateDisplayArea(&u8g2, 0, sendRow, 16, 1);   // 只发这一行（128 字节）
+    if (!i2cNack) break;                                // 这一行送对了
     nackCount++;
-    Serial.printf("OLED i2c nack (total %u) -> resend frame\n", (unsigned)nackCount);
-    return;
+    Serial.printf("OLED i2c nack (total %u) row %u -> retry\n", (unsigned)nackCount, sendRow);
   }
-  if (more) {
-    drawFrameContent();                 // 页面已发完，接着画下一页
-  } else {
+
+  if (++sendRow >= TILE_ROWS) {
     frameBusy    = false;
     refreshArmed = true;
     tFrameDone   = millis();
@@ -940,28 +946,27 @@ void oledInit() {
   }
   Serial.printf("OLED: 0x%02X  SDA=GPIO%u  SCL=GPIO%u\n", oledAddr, oledSda, oledScl);
 
-  // ★ 用**软件 I²C（自己写，逐字节查 ACK）** ＋ **分页模式**（`..._1_`）：
+  // ★ 用**整屏缓冲** ＋ **自己写的软 I²C（逐字节查 ACK）**：
   //   * 不用 Wire：U8g2 的硬件 I²C 通道每次传输都会用 bus_clock 覆盖 Wire.setClock()，
   //     而且这块板的 Wire 连地址探测都时好时坏（实测同一版固件这次 0x3C、下次"没屏"）✗
   //   * 不用 U8g2 自带的软 I²C：它不看 ACK，漏收字节就静默留在屏上（整行文字消失）✗
-  //   * 分页：整屏 185 ms 一次发完会挡住按键采样 ⇒ 每 loop 发一页（见 frameStep）
+  //   * 发送按行图块切（见 frameStep），画法仍是整屏绝对坐标
   pinMode(oledSda, INPUT_PULLUP);
   pinMode(oledScl, INPUT_PULLUP);
 #if OLED_SH1106
-  u8g2_Setup_sh1106_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
 #else
-  u8g2_Setup_ssd1306_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
 #endif
   u8g2_SetI2CAddress(&u8g2, (uint8_t)(oledAddr << 1));
   i2cNack = 0;
   u8g2_InitDisplay(&u8g2);
   u8g2_SetPowerSave(&u8g2, 0);
-  uint32_t t0 = millis();                // 量一次整帧（8 页）花多久，供排查参考
-  u8g2_FirstPage(&u8g2);
-  while (u8g2_NextPage(&u8g2)) {}
-  Serial.printf("OLED frame: %lu ms / 8 页(每页 ~%lu ms), nack=%u\n",
-                (unsigned long)(millis() - t0), (unsigned long)((millis() - t0) / 8),
-                (unsigned)nackCount);
+  u8g2_ClearBuffer(&u8g2);
+  uint32_t t0 = millis();                // 量一次整屏花多久，供排查参考
+  u8g2_SendBuffer(&u8g2);
+  Serial.printf("OLED frame: %lu ms (整屏 1024 B), nack=%u\n",
+                (unsigned long)(millis() - t0), (unsigned)nackCount);
 }
 
 void setup() {
