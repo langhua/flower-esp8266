@@ -187,12 +187,20 @@ void drawMenu() {
   u8g2_SetFontMode(&u8g2, 1);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
-  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 12 + i * 12, FN_NAME[i]);
+  // 先画没选中的项
+  for (uint8_t i = 0; i < FN_COUNT; i++) {
+    if (i == sel) continue;
+    u8g2_DrawUTF8(&u8g2, 4, 12 + i * 12, FN_NAME[i]);
+  }
   u8g2_DrawUTF8(&u8g2, 0, 62, hint);
 
-  // 单色屏没有颜色 ⇒ 高亮用反白条（XOR 只翻这一条，字变成黑底白字）
-  u8g2_SetDrawColor(&u8g2, 2);
+  // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
+  //   XOR（setDrawColor(2)）依赖屏上现有像素，一旦某帧没刷新干净就会叠出残影、
+  //   每刷一轮更乱（实测：出现两条并排的高亮带、字被切一半）⇒ 改成显式填色 ✓
+  u8g2_SetDrawColor(&u8g2, 1);
   u8g2_DrawBox(&u8g2, 0, 12 + sel * 12 - 11, 128, 13);
+  u8g2_SetDrawColor(&u8g2, 0);
+  u8g2_DrawUTF8(&u8g2, 4, 12 + sel * 12, FN_NAME[sel]);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SendBuffer(&u8g2);
 }
@@ -272,6 +280,7 @@ void enterFn(uint8_t f) {
   fn = f;
   inMenu = false;
   bootMenu = false;
+  if (oledOk) u8g2_ClearDisplay(&u8g2);   // 换屏前先整屏清一次（防上一屏的残留）
   ph = (f == FN_SRC) ? PH_INIT : PH_RUN;   // 场源要先"初始化"再把载波打开
   tPhase = millis();
   tPoll = millis();
@@ -293,6 +302,7 @@ void backToMenu() {
   inMenu = true;
   bootMenu = false;                      // 从功能返回菜单 ⇒ 不再 5 s 自动进入
   tMenu = millis();
+  if (oledOk) u8g2_ClearDisplay(&u8g2);   // 整屏清一次，避免带着上一屏的残留
   Serial.println("-- back to menu --");
   drawMenu();
 }
@@ -778,6 +788,10 @@ void oledInit() {
 #endif
   u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_CLOCK, oledScl);
   u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_DATA, oledSda);
+  // ★ 必须显式降速：U8g2 每次传输都会用 bus_clock 覆盖 Wire.setClock()，
+  //   而 SSD1306 的缺省值是 **400 kHz**。这块板有虚焊史，400 kHz 下偶尔丢字节
+  //   ⇒ 整帧没刷干净，屏上留下残影/双高亮条（实测）。降到 100 kHz 就稳了。
+  u8g2.u8x8.bus_clock = 100000;
   u8g2_SetI2CAddress(&u8g2, (uint8_t)(oledAddr << 1));
   u8g2_InitDisplay(&u8g2);
   u8g2_SetPowerSave(&u8g2, 0);
