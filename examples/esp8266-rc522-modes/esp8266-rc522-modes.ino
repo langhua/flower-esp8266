@@ -234,6 +234,13 @@ void drawFrameContent() {
   }
   u8g2_DrawUTF8(&u8g2, MENU_SIDE_X, MENU_SIDE_Y1, s1);
   u8g2_DrawUTF8(&u8g2, MENU_SIDE_X, MENU_SIDE_Y2, s2);
+  // 右上角画个 ↗，指着板子右上那顆 FLASH 键（字库只有 → ↑ ← ↓，没有斜箭头 ⇒ 用线画）
+  //   只在显示"单击/双击"时画：上电那 5 s 的倒计时跟按键无关，别指。
+  if (!bootMenu) {
+    u8g2_DrawLine(&u8g2, 113, 16, 126, 3);
+    u8g2_DrawLine(&u8g2, 126, 3, 126, 9);
+    u8g2_DrawLine(&u8g2, 126, 3, 120, 3);
+  }
 
   // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
   //   XOR（setDrawColor(2)）依赖屏上现有像素，一旦某帧没刷新干净就会叠出残影、

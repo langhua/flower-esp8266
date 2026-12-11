@@ -191,6 +191,24 @@ class Canvas:
         if 0 <= x < W and 0 <= y < H:
             self.px[y][x] = v
 
+    def line(self, x0, y0, x1, y1, v=1):
+        """和 u8g2_DrawLine 一样的一像素直线（Bresenham）"""
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        sx = 1 if x0 < x1 else -1
+        sy = 1 if y0 < y1 else -1
+        err = dx - dy
+        while True:
+            self.set(x0, y0, v)
+            if x0 == x1 and y0 == y1:
+                break
+            e2 = 2 * err
+            if e2 > -dy:
+                err -= dy
+                x0 += sx
+            if e2 < dx:
+                err += dx
+                y0 += sy
+
     def box(self, x, y, w, h, v=1):
         for yy in range(y, y + h):
             for xx in range(x, x + w):
@@ -230,9 +248,21 @@ FN_NAME = ["13.56MHz 信号源", "RFID 读卡", "RFID 写卡", "硬件自检"]
 MENU_TOP, MENU_PITCH = 12, 15      # 左栏四项：基线 12/27/42/57
 BOX_W = 100                        # 高亮块只盖左栏
 SIDE_X, SIDE_Y1, SIDE_Y2 = 101, 30, 45   # 右栏提示（两行）
+ARROW_TAIL = (113, 16)             # 右上角 ↗：尾巴 → 指向 FLASH 键
+ARROW_TIP = (126, 3)
+ARROW_LEG = 6                      # 箭头尖两条边各多长
 
 
-def draw_menu(font, sel, side1, side2, pad=0):
+def draw_arrow(c):
+    """字库只有 → ↑ ← ↓，没有斜箭头 ⇒ 直接画：斜线 + 两条短线做箭头尖"""
+    x0, y0 = ARROW_TAIL
+    x1, y1 = ARROW_TIP
+    c.line(x0, y0, x1, y1)
+    c.line(x1, y1, x1, y1 + ARROW_LEG)       # 尖的两条边（沿轴），形成朝右上的箭头
+    c.line(x1, y1, x1 - ARROW_LEG, y1)
+
+
+def draw_menu(font, sel, side1, side2, pad=0, arrow=True):
     cjk_h, cjk_y = font.glyph("读")[1], font.glyph("读")[3]
     top_off = cjk_h + cjk_y                       # wqy12: 11 + (-1) = 10
     c = Canvas()
@@ -243,6 +273,8 @@ def draw_menu(font, sel, side1, side2, pad=0):
     by = MENU_TOP + sel * MENU_PITCH - top_off - pad
     c.box(0, by, BOX_W, cjk_h + 2 * pad, 1)
     c.text(font, 2, MENU_TOP + sel * MENU_PITCH, FN_NAME[sel], color=0)
+    if arrow:
+        draw_arrow(c)
     c.text(font, SIDE_X, SIDE_Y1, side1)
     c.text(font, SIDE_X, SIDE_Y2, side2)
     return c
@@ -285,11 +317,11 @@ def main():
         print("   %r w=%d h=%d x=%d y=%d adv=%d" % (ch, w, h, x0, y0, adv))
 
     outs = []
-    outs.append(draw_menu(f, 0, "5s后", "进入", a.pad)
+    outs.append(draw_menu(f, 0, "5s后", "进入", a.pad, arrow=False)
                 .save(os.path.join(OUT_DIR, "menu_sel0_%s.png" % a.font)))
     outs.append(draw_menu(f, 1, "单击", "双击", a.pad)
                 .save(os.path.join(OUT_DIR, "menu_sel1_%s.png" % a.font)))
-    outs.append(draw_menu(f, 3, "3s后", "进入", a.pad)
+    outs.append(draw_menu(f, 3, "3s后", "进入", a.pad, arrow=False)
                 .save(os.path.join(OUT_DIR, "menu_sel3_%s.png" % a.font)))
     outs.append(draw_lines(f, ["13.56MHz 信号源", "正在发射信号", "剩余 1:47", "单击=停 双击=菜单"],
                            12, 14).save(os.path.join(OUT_DIR, "src_%s.png" % a.font)))
