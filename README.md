@@ -68,7 +68,7 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 * [ESP8266 RC522读卡](docs/zh/esp8266-rc522-onenet-mqtts.md)
 * [ESP8266 两个RC522读卡](docs/zh/esp8266-2rc522-onenet-mqtts.md)
 * [ESP8266 + RC522 做13.56MHz持续场源](docs/zh/esp8266-rc522-field-on.md)（**只会发场**，无屏无按键，通电即工作）
-* [ESP8266 + RC522 脱机多用场源（菜单：信号源 / 读卡 / 写卡，屏上中文）](docs/zh/esp8266-rc522-modes.md)（单击换项、双击进入、长按确认写卡，各功能 2 分钟倒计时）
+* [ESP8266 + RC522 脱机多用场源（菜单：信号源 / 读卡 / 写卡 / 硬件自检，屏上中文）](docs/zh/esp8266-rc522-modes.md)（单击换项、双击进入、长按确认写卡，前三个功能各 2 分钟倒计时）
 
 <br/>
 

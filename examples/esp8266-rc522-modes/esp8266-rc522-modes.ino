@@ -79,8 +79,8 @@
 #define EE_MAGIC  0xA5         // 校验字节，防第一次上电读到 0xFF
 
 // ── 功能（序号就是 EEPROM 里存的值）───────────────────────────────────────
-enum Fn { FN_SRC = 0, FN_READ, FN_WRITE, FN_COUNT };
-const char *FN_NAME[FN_COUNT] = { "13.56MHz 信号源", "RFID 读卡", "RFID 写卡" };
+enum Fn { FN_SRC = 0, FN_READ, FN_WRITE, FN_SELFTEST, FN_COUNT };
+const char *FN_NAME[FN_COUNT] = { "13.56MHz 信号源", "RFID 读卡", "RFID 写卡", "硬件自检" };
 
 // ── 运行阶段 ───────────────────────────────────────────────────────────────
 //   PH_INIT    场源专用：显示"正在初始化"，天线还没开
@@ -124,6 +124,7 @@ uint32_t tPoll      = 0;              // 上次轮询卡片
 char     uidStr[24] = {0};            // "A1 B2 C3 D4"
 char     stopWhy[16] = {0};           // "2分钟到" / "手动停止"
 uint8_t  wrOk = 0, wrFail = 0;        // 写卡结果
+uint8_t  stPage = 0;                  // 硬件自检第几页（0..4）
 
 // 硬件自检：RC522 没接上就**别装作在发场**（脱机用时屏幕上必须能看出来 ✗→✓）
 bool     hwError   = false;
@@ -182,12 +183,12 @@ void drawMenu() {
   u8g2_SetFontMode(&u8g2, 1);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
-  u8g2_DrawUTF8(&u8g2, 0, 12, title);
-  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 26 + i * 14, FN_NAME[i]);
+  u8g2_DrawUTF8(&u8g2, 0, 10, title);
+  for (uint8_t i = 0; i < FN_COUNT; i++) u8g2_DrawUTF8(&u8g2, 4, 23 + i * 12, FN_NAME[i]);
 
   // 单色屏没有颜色 ⇒ 高亮用反白条（XOR 只翻这一条，字变成黑底白字）
   u8g2_SetDrawColor(&u8g2, 2);
-  u8g2_DrawBox(&u8g2, 0, 26 + sel * 14 - 12, 128, 14);
+  u8g2_DrawBox(&u8g2, 0, 23 + sel * 12 - 10, 128, 12);
   u8g2_SetDrawColor(&u8g2, 1);
   u8g2_SendBuffer(&u8g2);
 }
@@ -275,11 +276,12 @@ void enterFn(uint8_t f) {
   wrOk = wrFail = 0;
   Serial.printf("== fn %u: %s ==\n", fn, FN_NAME[fn]);
 
-  if (fn == FN_SRC) {
-    rfid.PCD_AntennaOff();               // 先关场，PH_INIT 结束后再开
+  if (fn == FN_SRC || fn == FN_SELFTEST) {
+    rfid.PCD_AntennaOff();               // 场源先别发；自检也不该发场
   } else {
     rfid.PCD_AntennaOn();                // 读卡/写卡要场
   }
+  if (fn == FN_SELFTEST) stPage = 0;
 }
 
 void backToMenu() {
@@ -630,6 +632,90 @@ void writeLoop(Ev e) {
   if (millis() - tDraw > 200) { tDraw = millis(); drawWrite(); }
 }
 
+// ── 功能 4：硬件自检（虚焊 / 接线排查专用）────────────────────────────────
+//   单击 = 换页；双击 = 回菜单。5 页：
+//     0  内部回读 D0 ＋ D4<->D0 回环 ＋ RC522 版本
+//     1..4 让 SCK / MOSI / SDA / MISO 轮流输出 250 Hz 方波
+//          （万用表 DC 档量模块对应针：≈1.6 V 通，0 V 断 —— 不依赖任何软件判断）
+
+// 自检用的位操作（与库里同款，只走"回环/方波"这些不经过 RC522 的场景）
+uint8_t softXfer(uint8_t d) {
+  uint8_t in = 0;
+  for (uint8_t i = 0; i < 8; i++) {
+    digitalWrite(MOSI_PIN, (d & 0x80) ? HIGH : LOW); d <<= 1;
+    delayMicroseconds(2);
+    digitalWrite(SCK_PIN, HIGH);
+    delayMicroseconds(2);
+    in <<= 1; if (digitalRead(MISO_PIN)) in |= 1;
+    digitalWrite(SCK_PIN, LOW);
+    delayMicroseconds(2);
+  }
+  return in;
+}
+
+const char *ST_TITLE[5] = { "硬件自检 1/5", "硬件自检 2/5", "硬件自检 3/5",
+                            "硬件自检 4/5", "硬件自检 5/5" };
+const char *ST_LINE2[5] = { nullptr, "SCK toggling", "MOSI toggling",
+                            "SDA toggling", "MISO driving" };
+const char *ST_LINE3[5] = { nullptr, "measure SCK pin", "measure MOSI pin",
+                            "measure SDA pin", "measure MISO pin" };
+
+void drawSelftest() {
+  char l2[26], l3[26], l4[26];
+  if (stPage == 0) {
+    // T1：D0 自身写读（纯芯片内部，不需要任何外部导线）
+    pinMode(MISO_PIN, OUTPUT);
+    digitalWrite(MISO_PIN, HIGH); int r1 = digitalRead(MISO_PIN);
+    digitalWrite(MISO_PIN, LOW);  int r0 = digitalRead(MISO_PIN);
+    pinMode(MISO_PIN, INPUT);
+    bool t1 = (r1 == 1 && r0 == 0);
+
+    // T2：D4 -> D0 回环（需要一根短接线；CS 高，RC522 不参与）
+    pinMode(MOSI_PIN, OUTPUT);
+    pinMode(SCK_PIN, OUTPUT);
+    pinMode(SS_PIN, OUTPUT);
+    digitalWrite(SS_PIN, HIGH);
+    digitalWrite(SCK_PIN, LOW);
+    digitalWrite(MOSI_PIN, LOW);
+    uint8_t a = softXfer(0x5A), b = softXfer(0xA5), c = softXfer(0x3C);
+    bool t2 = (a == 0x5A && b == 0xA5 && c == 0x3C);
+
+    // T3：RC522 版本（走库里的软 SPI）
+    uint8_t ver = rfid.PCD_ReadRegister(RC522Soft::VersionReg);
+
+    snprintf(l2, sizeof l2, "T1 D0 io : %s", t1 ? "OK" : "FAIL");
+    snprintf(l3, sizeof l3, "T2 loop : %s", t2 ? "OK" : "FAIL");
+    snprintf(l4, sizeof l4, "T3 VER  : 0x%02X", ver);
+  } else {
+    snprintf(l2, sizeof l2, "%s", ST_LINE2[stPage]);
+    snprintf(l3, sizeof l3, "%s", ST_LINE3[stPage]);
+    snprintf(l4, sizeof l4, "1.6V=ok 0V=bad");
+  }
+  draw4(ST_TITLE[stPage], l2, l3, l4);
+}
+
+void stLoop(Ev e) {
+  if (e == EV_DOUBLE) {                 // 自检动过 SPI 脚 ⇒ 回菜单前把芯片复位一次
+    if (probeRc522()) backToMenu();
+    else enterHwError("自检后失联", rfidVer);
+    return;
+  }
+  if (e == EV_SINGLE) {
+    stPage = (stPage + 1) % 5;
+    tDraw = 0;
+  }
+
+  // 方波页：对应的脚要设成输出
+  uint32_t now = millis();
+  bool sq = ((now / 2) & 1) != 0;
+  if (stPage == 1) { pinMode(SCK_PIN, OUTPUT);  digitalWrite(SCK_PIN, sq); }
+  if (stPage == 2) { pinMode(MOSI_PIN, OUTPUT); digitalWrite(MOSI_PIN, sq); }
+  if (stPage == 3) { pinMode(SS_PIN, OUTPUT);   digitalWrite(SS_PIN, sq); }
+  if (stPage == 4) { pinMode(MISO_PIN, OUTPUT); digitalWrite(MISO_PIN, sq); }
+
+  if (millis() - tDraw > 500) { tDraw = millis(); drawSelftest(); }
+}
+
 // ── main ──────────────────────────────────────────────────────────────────
 // 板载屏的 I²C 线序（GPIO12/14 谁是 SDA）和地址 0x3C/0x3D 都要试出来
 //   ★ 实测这块 HW-364B 是 **SDA=GPIO14(D5) / SCL=GPIO12(D6)**、地址 0x3C ⇒ 先试这组
@@ -676,7 +762,7 @@ void oledInit() {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\nRC522 脱机多用场源（软 SPI）");
+  Serial.println("\nRC522 脱机多用场源 (软 SPI)");
   pinMode(BTN_PIN, INPUT_PULLUP);        // FLASH 键：内部上拉，按下为低
 
   oledInit();
@@ -712,7 +798,8 @@ void loop() {
   }
 
   // 运行中复查：接线被扯掉时屏上要立刻能看出来，别让"正在发射"一直挂着
-  if (millis() - tHealth > HEALTH_MS) {
+  // （自检页把 SPI 脚当方波用 ⇒ 跳过复查，否则两边抢脚）
+  if (fn != FN_SELFTEST && millis() - tHealth > HEALTH_MS) {
     tHealth = millis();
     uint8_t v = rfid.PCD_ReadRegister(RC522Soft::VersionReg);
     if (v == 0x00 || v == 0xFF) {
@@ -726,9 +813,10 @@ void loop() {
     return;
   }
   switch (fn) {
-    case FN_SRC:   srcLoop(e);   break;
-    case FN_READ:  readLoop(e);  break;
-    case FN_WRITE: writeLoop(e); break;
-    default:       backToMenu(); break;
+    case FN_SRC:      srcLoop(e);   break;
+    case FN_READ:     readLoop(e);  break;
+    case FN_WRITE:    writeLoop(e); break;
+    case FN_SELFTEST: stLoop(e);    break;
+    default:          backToMenu(); break;
   }
 }
