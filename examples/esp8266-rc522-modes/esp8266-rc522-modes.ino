@@ -116,6 +116,10 @@ char      frameLine[4][26];    // 四行文字（画之前先拷进来：调用�
 FrameKind frameKind  = FK_NONE;
 bool      frameDirty = false;  // 有新内容要发
 bool      frameBusy  = false;  // 一帧还没发完
+bool      refreshArmed = false;// 帧发完后要补发一遍（防偶发漏收，见 frameStep）
+uint32_t  tFrameDone = 0;      // 上一帧发完的时刻
+uint8_t   i2cNack    = 0;      // 本次传输里有没有字节没被 ACK（见 u8x8_byte_ack_i2c）
+uint16_t  nackCount  = 0;      // 累计 NACK 次数（排查用，打在串口和 [boot] 行）
 
 RC522Soft::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
 
@@ -217,26 +221,47 @@ void drawFrameContent() {
   // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
   //   XOR（setDrawColor(2)）依赖屏上现有像素，一旦某帧没刷新干净就会叠出残影、
   //   每刷一轮更乱（实测：出现两条并排的高亮带、字被切一半）⇒ 改成显式填色 ✓
-  u8g2_SetDrawColor(&u8g2, 1);
-  u8g2_DrawBox(&u8g2, 0, 12 + sel * 12 - 11, 128, 13);
+  u8g2_SetDrawColor(&u8g2, 1);                                  // 框高 11、比行距矮 1 px，
+  u8g2_DrawBox(&u8g2, 0, 12 + sel * 12 - 10, 128, 11);         // 免得贴上上面那一项的底边
   u8g2_SetDrawColor(&u8g2, 0);
   u8g2_DrawUTF8(&u8g2, 4, 12 + sel * 12, FN_NAME[sel]);
   u8g2_SetDrawColor(&u8g2, 1);
 }
 
 // 每 loop 推一页；有新内容就从头开一帧
+// ★ 一页传输出错（有字节没被 ACK）就整帧重来：宁可多刷一遍，也不要在屏上留半截画面
 void frameStep() {
   if (!oledOk) { frameDirty = false; return; }
   if (!frameBusy) {
-    if (!frameDirty) return;
+    if (!frameDirty) {
+      // 内容稳定 250 ms 后再补发一遍：万一某一页在物理层被静默漏收，这一遍能盖回来
+      if (!(refreshArmed && millis() - tFrameDone > 250)) return;
+      refreshArmed = false;
+    }
     frameDirty = false;
     frameBusy  = true;
+    i2cNack = 0;
     u8g2_FirstPage(&u8g2);
     drawFrameContent();
     return;
   }
-  if (u8g2_NextPage(&u8g2)) drawFrameContent();   // 上一页已发完，接着画下一页
-  else                      frameBusy = false;
+  bool more = u8g2_NextPage(&u8g2);     // 发掉当前页，前进到下一页
+  if (i2cNack) {                        // 这一页没送对 ⇒ 放弃本帧，从头重发
+    i2cNack = 0;
+    frameBusy  = false;
+    frameDirty = true;
+    refreshArmed = false;               // 重发本身就是这一版内容的第二遍
+    nackCount++;
+    Serial.printf("OLED i2c nack (total %u) -> resend frame\n", (unsigned)nackCount);
+    return;
+  }
+  if (more) {
+    drawFrameContent();                 // 页面已发完，接着画下一页
+  } else {
+    frameBusy    = false;
+    refreshArmed = true;
+    tFrameDone   = millis();
+  }
 }
 
 // 马上把一帧发完（后面要阻塞几秒时用，比如写卡前先把"正在写卡"画出来）
@@ -828,6 +853,65 @@ static bool i2cProbeAddr(uint8_t sda, uint8_t scl, uint8_t addr) {
   return ack;
 }
 
+// ★★ 自己写的软件 I²C 字节层：和 U8g2 自带的 `u8x8_byte_sw_i2c` 唯一区别是**查 ACK**。
+//   自带的那个不看 ACK：屏漏收一个字节，这一页就整页错位，而且**完全看不出来**
+//   （实测：菜单里整行文字消失、只剩高亮条最上面 2-3 行像素）✗
+//   这里任何一次 NACK 都置 i2cNack，由 frameStep() 把整帧重发一遍。
+//   输出用推挽（和 U8g2 自带的 sw I²C 一样，总线上只有一个从机）；只有在读 ACK
+//   的那一位才把 SDA 放开成上拉输入。
+static inline void i2cHigh(uint8_t p) { digitalWrite(p, HIGH); pinMode(p, OUTPUT); }
+static inline void i2cLow(uint8_t p)  { digitalWrite(p, LOW);  pinMode(p, OUTPUT); }
+
+static void i2cStart() {
+  i2cHigh(oledSda); i2cHigh(oledScl); delayMicroseconds(4);
+  i2cLow(oledSda);  delayMicroseconds(4);
+  i2cLow(oledScl);  delayMicroseconds(4);
+}
+
+static void i2cStop() {
+  i2cLow(oledSda);  delayMicroseconds(4);
+  i2cHigh(oledScl); delayMicroseconds(4);
+  i2cHigh(oledSda); delayMicroseconds(4);
+}
+
+static bool i2cWriteByte(uint8_t b) {
+  for (uint8_t i = 0; i < 8; i++) {
+    if (b & 0x80) i2cHigh(oledSda); else i2cLow(oledSda);
+    b <<= 1;
+    delayMicroseconds(3);
+    i2cHigh(oledScl); delayMicroseconds(4);
+    i2cLow(oledScl);  delayMicroseconds(3);
+  }
+  pinMode(oledSda, INPUT_PULLUP);      // 放开 SDA，第 9 个时钟读 ACK（低 = 应答）
+  delayMicroseconds(4);
+  i2cHigh(oledScl); delayMicroseconds(5);
+  bool ack = (digitalRead(oledSda) == LOW);
+  i2cLow(oledScl);
+  return ack;
+}
+
+// 交给 U8g2 的字节过程（替换 u8x8_byte_arduino_sw_i2c）
+static uint8_t u8x8_byte_ack_i2c(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr) {
+  switch (msg) {
+    case U8X8_MSG_BYTE_INIT:
+      return 1;
+    case U8X8_MSG_BYTE_START_TRANSFER:
+      i2cStart();
+      if (!i2cWriteByte((uint8_t)u8x8_GetI2CAddress(u8x8))) i2cNack = 1;
+      return 1;
+    case U8X8_MSG_BYTE_SEND: {
+      uint8_t *p = (uint8_t *)arg_ptr;
+      while (arg_int--) if (!i2cWriteByte(*p++)) i2cNack = 1;
+      return 1;
+    }
+    case U8X8_MSG_BYTE_END_TRANSFER:
+      i2cStop();
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 void oledInit() {
   const uint8_t cand[2][2] = { { OLED_PIN_B, OLED_PIN_A }, { OLED_PIN_A, OLED_PIN_B } };
   // ★ 探测做多轮：这块板有虚焊底子，ACK 偶发不来 ⇒ 只扫一遍会误判成"没屏"，
@@ -856,27 +940,28 @@ void oledInit() {
   }
   Serial.printf("OLED: 0x%02X  SDA=GPIO%u  SCL=GPIO%u\n", oledAddr, oledSda, oledScl);
 
-  // ★ 用**软件 I²C** ＋ **分页模式**（`..._1_`），和 GuanDanMate v8 同一套路：
-  //   * 软件 I²C：U8g2 的硬件 I²C 通道每次传输都会用 bus_clock 覆盖 Wire.setClock()，
-  //     而 SSD1306 缺省 400 kHz；这块板在 400 kHz 下偶发丢字节 ⇒ 整帧没刷干净、
-  //     第一栏黄条残留、字被切一半（实测）。软 I²C 的位时序完全由 U8g2 自己掐 ✓
-  //   * 分页：整屏 185 ms 一次发完会挡住按键采样 ⇒ 拆成 8 页，每 loop 发一页（见 frameStep）
+  // ★ 用**软件 I²C（自己写，逐字节查 ACK）** ＋ **分页模式**（`..._1_`）：
+  //   * 不用 Wire：U8g2 的硬件 I²C 通道每次传输都会用 bus_clock 覆盖 Wire.setClock()，
+  //     而且这块板的 Wire 连地址探测都时好时坏（实测同一版固件这次 0x3C、下次"没屏"）✗
+  //   * 不用 U8g2 自带的软 I²C：它不看 ACK，漏收字节就静默留在屏上（整行文字消失）✗
+  //   * 分页：整屏 185 ms 一次发完会挡住按键采样 ⇒ 每 loop 发一页（见 frameStep）
   pinMode(oledSda, INPUT_PULLUP);
   pinMode(oledScl, INPUT_PULLUP);
 #if OLED_SH1106
-  u8g2_Setup_sh1106_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_arduino_sw_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_sh1106_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
 #else
-  u8g2_Setup_ssd1306_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_arduino_sw_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_ssd1306_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_ack_i2c, u8x8_gpio_and_delay_arduino);
 #endif
-  u8x8_SetPin_SW_I2C(u8g2_GetU8x8(&u8g2), oledScl, oledSda, U8X8_PIN_NONE);
   u8g2_SetI2CAddress(&u8g2, (uint8_t)(oledAddr << 1));
+  i2cNack = 0;
   u8g2_InitDisplay(&u8g2);
   u8g2_SetPowerSave(&u8g2, 0);
   uint32_t t0 = millis();                // 量一次整帧（8 页）花多久，供排查参考
   u8g2_FirstPage(&u8g2);
   while (u8g2_NextPage(&u8g2)) {}
-  Serial.printf("OLED frame: %lu ms / 8 页(每页 ~%lu ms)\n",
-                (unsigned long)(millis() - t0), (unsigned long)((millis() - t0) / 8));
+  Serial.printf("OLED frame: %lu ms / 8 页(每页 ~%lu ms), nack=%u\n",
+                (unsigned long)(millis() - t0), (unsigned long)((millis() - t0) / 8),
+                (unsigned)nackCount);
 }
 
 void setup() {
@@ -916,7 +1001,7 @@ void loop() {
     bootSummaryDone = true;
     Serial.printf("[boot] sel=%u oled=%s", (unsigned)sel, oledOk ? "ok" : "none");
     if (oledOk) Serial.printf(" 0x%02X SDA=%u SCL=%u", oledAddr, oledSda, oledScl);
-    Serial.printf(" rc522=0x%02X\n", rfidVer);
+    Serial.printf(" rc522=0x%02X i2c_nack=%u\n", rfidVer, (unsigned)nackCount);
   }
 
   frameStep();                         // 屏：每次 loop 推一页（~23 ms），别挡住按键采样
