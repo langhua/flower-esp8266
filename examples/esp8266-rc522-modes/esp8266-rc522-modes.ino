@@ -90,7 +90,7 @@ const char *FN_NAME[FN_COUNT] = { "13.56MHz 信号源", "RFID 读卡", "RFID 写
 //   PH_WRITING 写卡：正在写（阻塞几秒，屏上先画好提示）
 //   PH_DONE    写卡完成（显示 ok/fail 数）
 //   PH_STOPPED 倒计时到 / 手动停，等单击再来一轮
-enum Ph { PH_INIT, PH_RUN, PH_ASK, PH_WRITING, PH_DONE, PH_STOPPED };
+enum Ph { PH_INIT, PH_RUN, PH_ASK, PH_WRITING, PH_DONE, PH_REFUSED, PH_STOPPED };
 
 // ── 按键事件（声明放在文件前部：Arduino 会把函数原型插在第一个函数前，类型必须先可见）──
 enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
@@ -149,6 +149,10 @@ uint32_t tPoll      = 0;              // 上次轮询卡片
 char     uidStr[24] = {0};            // "A1 B2 C3 D4"
 char     stopWhy[16] = {0};           // "2分钟到" / "手动停止"
 uint8_t  wrOk = 0, wrFail = 0;        // 写卡结果
+uint8_t  wrSkip = 0;                  // 体检判定写不了、直接跳过的块数
+uint8_t  wrSec = 0, roSec = 0, unkSec = 0, totSec = 0;   // 卡体检结果（写卡屏上要显示）
+uint8_t  secWrMask[5] = {0};          // 每扇区 1 bit：出厂密钥认证过且访问位允许写
+char     refuseWhy[24] = {0};         // 拒绝写卡的原因（加密卡/只读卡）
 uint8_t  stPage = 0;                  // 硬件自检第几页（0..4）
 
 // 硬件自检：RC522 没接上就**别装作在发场**（脱机用时屏幕上必须能看出来 ✗→✓）
@@ -590,6 +594,7 @@ void readLoop(Ev e) {
           for (byte i = 0; i < 16; i++) Serial.printf(" %02X", buf[i]);
           Serial.println();
         }
+        auditCard(t);                              // 体检：这卡是不是加密/只读（只打串口）
         rfid.PICC_HaltA();
         rfid.PCD_StopCrypto1();
         tDraw = 0;                                 // 立刻重画
@@ -616,14 +621,27 @@ void drawWrite() {
       snprintf(l4, sizeof l4, "请放卡 %s", l2);
       draw4("RFID 写卡", "正在写卡", l4, "单击=停 双击=菜单");
       break;
-    case PH_ASK:
-      draw4("RFID 写卡", "读到卡", uidStr, "长按1秒写空卡");
+    case PH_ASK: {
+      // 体检结论：能不能写、为什么不能写
+      if (unkSec == totSec)      snprintf(l3, sizeof l3, "加密卡 密钥非出厂");
+      else if (unkSec > 0)       snprintf(l3, sizeof l3, "部分加密 未知%u扇区", unkSec);
+      else if (wrSec == 0)       snprintf(l3, sizeof l3, "只读卡 访问位受限");
+      else                       snprintf(l3, sizeof l3, "可写 %u/%u 扇区", wrSec, totSec);
+      // 可写才提示"长按"；写不了的卡让用户换卡，别让他白按
+      draw4("RFID 写卡", uidStr, l3,
+            (wrSec > 0) ? "长按1秒写空卡" : "换空白卡 双击=菜单");
+      break;
+    }
+    case PH_REFUSED:
+      snprintf(l2, sizeof l2, "%s", refuseWhy);
+      draw4("RFID 写卡", "未写入", l2, "单击=再读 双击=菜单");
       break;
     case PH_WRITING:
       draw4("RFID 写卡", "正在写卡…", "请勿移开卡片", nullptr);
       break;
     case PH_DONE:
-      snprintf(l2, sizeof l2, "OK %u  FAIL %u", wrOk, wrFail);
+      if (wrSkip > 0) snprintf(l2, sizeof l2, "OK %u FAIL %u 跳%u", wrOk, wrFail, wrSkip);
+      else            snprintf(l2, sizeof l2, "OK %u  FAIL %u", wrOk, wrFail);
       draw4("RFID 写卡", "写卡完成", l2, "单击=再写 双击=菜单");
       break;
     case PH_STOPPED:
@@ -635,12 +653,72 @@ void drawWrite() {
   }
 }
 
+// ── 卡体检：判断"是不是加密卡"──────────────────────────────────────────
+// 做法：对**每个扇区的 trailer** 用出厂密钥 FF..FF 认证
+//   * 认证不过            ⇒ 该扇区密钥被改过（加密/个人化卡）
+//   * 认证过 + 访问位=FF0780 ⇒ 出厂配置，数据块可读写
+//   * 认证过 + 访问位被改   ⇒ 只读/受控
+// 只读 trailer、绝不写 trailer ⇒ 安全，不会锁卡 ✓
+static uint16_t sectorTrailer(RC522Soft::PICC_Type t, uint8_t s) {
+  if (s < 32) return (uint16_t)s * 4 + 3;                 // 前 32 扇区：4 块/扇区
+  (void)t;
+  return (uint16_t)128 + (uint16_t)(s - 32) * 16 + 15;     // 4K 后 8 扇区：16 块/扇区
+}
+
+// 块号 → 扇区号（1K：4 块/扇区；4K 后 8 扇区 16 块/扇区）
+static uint8_t blockSector(uint16_t b) {
+  if (b < 128) return (uint8_t)(b / 4);
+  return (uint8_t)(32 + (b - 128) / 16);
+}
+static bool secWritable(uint8_t s) { return (secWrMask[s >> 3] >> (s & 7)) & 1; }
+
+void auditCard(RC522Soft::PICC_Type t) {
+  totSec = (t == RC522Soft::PICC_TYPE_MIFARE_4K) ? 40 : 16;
+  wrSec = roSec = unkSec = 0;
+  memset(secWrMask, 0, sizeof secWrMask);
+  uint8_t buf[18];
+
+  for (uint8_t s = 0; s < totSec; s++) {
+    uint16_t trailer = sectorTrailer(t, s);
+    RC522Soft::StatusCode st = rfid.PCD_Authenticate(
+        RC522Soft::PICC_CMD_MF_AUTH_KEY_A, trailer, &key_default, &rfid.uid);
+    bool keyB = false;
+    if (st != RC522Soft::STATUS_OK) {
+      st = rfid.PCD_Authenticate(RC522Soft::PICC_CMD_MF_AUTH_KEY_B, trailer, &key_default, &rfid.uid);
+      keyB = (st == RC522Soft::STATUS_OK);
+    }
+    if (st != RC522Soft::STATUS_OK) { unkSec++; continue; }   // 密钥不是出厂值
+    byte len = sizeof(buf);
+    if (rfid.MIFARE_Read(trailer, buf, &len) != RC522Soft::STATUS_OK) { unkSec++; continue; }
+    bool factoryAC = (buf[6] == 0xFF && buf[7] == 0x07 && buf[8] == 0x80);
+    if (factoryAC && !keyB) {
+      wrSec++;
+      secWrMask[s >> 3] |= (uint8_t)(1 << (s & 7));    // 这个扇区可以写
+    } else {
+      roSec++;
+    }
+  }
+  Serial.printf("audit: %u sectors | 可写 %u | 访问位受限 %u | 密钥未知 %u\n",
+                totSec, wrSec, roSec, unkSec);
+  // 注意：这几行只走串口，不上屏 —— 但字库检查脚本会扫全部字符串，
+  // 所以全角括号一律改成 ASCII，否则 check_glyphs 会报缺字形
+  Serial.print("audit: 结论 = ");
+  if (unkSec == totSec)      Serial.println("加密卡 (所有扇区密钥都不是出厂值)");
+  else if (unkSec > 0)       Serial.println("部分加密 (部分扇区密钥被改)");
+  else if (wrSec == 0)       Serial.println("只读卡 (密钥对但访问位禁止写)");
+  else                       Serial.println("出厂白卡 (可写)");
+}
+
 // 把各扇区的**数据块**写 0。★ 不写块 0、不写扇区尾 —— 写错扇区尾会把卡锁死 ✗
+// 失败原因分开统计：认证不过(=密钥/权限) vs 写 NACK(=访问位不允许) vs 写超时(=场太弱)
 void blankCard() {
   RC522Soft::PICC_Type t = rfid.PICC_GetType(rfid.uid.sak);
   uint8_t zeros[16] = {0};
   uint16_t blocks = (t == RC522Soft::PICC_TYPE_MIFARE_1K) ? 64 : 256;
-  wrOk = wrFail = 0;
+  uint16_t authA = 0, authB = 0, authFail = 0, wrOk2 = 0, wrNack = 0, wrTimeout = 0, wrOther = 0;
+  uint8_t  logged = 0;
+  uint16_t skipped = 0;
+  wrOk = wrFail = wrSkip = 0;
 
   for (uint16_t b = 1; b < blocks; b++) {          // 块 0 = 厂商块，跳过
     // 扇区尾（trailer）里有密钥和访问控制位，写错卡就废了 ⇒ 必须跳过
@@ -649,15 +727,37 @@ void blankCard() {
     uint16_t trailer = (b < 128) ? ((b / 4) * 4 + 3) : (128 + ((b - 128) / 16) * 16 + 15);
     if (b == trailer) continue;
 
-    if (rfid.PCD_Authenticate(RC522Soft::PICC_CMD_MF_AUTH_KEY_A, b, &key_default, &rfid.uid)
-        != RC522Soft::STATUS_OK) {
-      wrFail++;
-      continue;
+    // ★ 体检就判定"写不了"的扇区直接跳过：MIFARE 认证失败后卡会静默，
+    //   逐个白试只会把 47 个块全刷成 fail，把"其实有 11 个扇区可写"淹掉 ✗
+    if (!secWritable(blockSector(b))) { skipped++; continue; }
+
+    // ★ 先用 Key A；不过就试一次 Key B（有些卡只给出厂 Key B 的权限）
+    RC522Soft::StatusCode st = rfid.PCD_Authenticate(
+        RC522Soft::PICC_CMD_MF_AUTH_KEY_A, b, &key_default, &rfid.uid);
+    if (st == RC522Soft::STATUS_OK) authA++;
+    else {
+      st = rfid.PCD_Authenticate(RC522Soft::PICC_CMD_MF_AUTH_KEY_B, b, &key_default, &rfid.uid);
+      if (st == RC522Soft::STATUS_OK) authB++;
+      else {
+        authFail++;
+        wrFail++;
+        if (logged < 3) { Serial.printf("blk %u: auth FAIL(0x%02X)\n", b, (unsigned)st); logged++; }
+        continue;
+      }
     }
-    if (rfid.MIFARE_Write(b, zeros, 16) == RC522Soft::STATUS_OK) wrOk++;
-    else wrFail++;
+    RC522Soft::StatusCode w = rfid.MIFARE_Write(b, zeros, 16);
+    if (w == RC522Soft::STATUS_OK) { wrOk++; wrOk2++; }
+    else {
+      wrFail++;
+      if      (w == RC522Soft::STATUS_MIFARE_NACK) wrNack++;
+      else if (w == RC522Soft::STATUS_TIMEOUT)     wrTimeout++;
+      else                                          wrOther++;
+      if (logged < 3) { Serial.printf("blk %u: write FAIL(0x%02X)\n", b, (unsigned)w); logged++; }
+    }
   }
-  Serial.printf("blank done: %u ok, %u fail\n", wrOk, wrFail);
+  Serial.printf("blank done: %u ok, %u fail, %u skipped (authA %u / authB %u / authFail %u | wrOk %u / nack %u / timeout %u / other %u)\n",
+                wrOk, wrFail, skipped, authA, authB, authFail, wrOk2, wrNack, wrTimeout, wrOther);
+  wrSkip = (uint8_t)skipped;
   rfid.PICC_HaltA();
   rfid.PCD_StopCrypto1();
 }
@@ -688,6 +788,7 @@ void writeLoop(Ev e) {
                      rfid.uid.uidByte[0], rfid.uid.uidByte[1],
                      rfid.uid.uidByte[2], rfid.uid.uidByte[3]);
             Serial.printf("card %s %s (hold to blank)\n", rfid.PICC_GetTypeName(t), uidStr);
+            auditCard(t);                       // 先体检：告诉用户这卡能不能写
             ph = PH_ASK;
           }
           tDraw = 0;
@@ -697,6 +798,16 @@ void writeLoop(Ev e) {
 
     case PH_ASK:
       if (e == EV_LONG) {                          // ★ 只有长按才写：不可逆
+        if (wrSec == 0) {                          // 加密卡/只读卡：写不了，直接说清楚原因
+          snprintf(refuseWhy, sizeof refuseWhy,
+                   (unkSec == totSec) ? "加密卡 密钥非出厂" : "只读卡 访问位受限");
+          ph = PH_REFUSED;
+          Serial.printf("blank refused: %s (writable %u/%u, key unknown %u)\n",
+                        refuseWhy, wrSec, totSec, unkSec);
+          tDraw = 0;
+          while (pop() != EV_NONE) {}
+          break;
+        }
         ph = PH_WRITING;
         drawWrite();                               // 先把提示画出来，再阻塞几秒
         frameFlush();                              // 分页模式下必须显式刷完，否则屏上还是旧画面
@@ -714,6 +825,7 @@ void writeLoop(Ev e) {
       break;
 
     case PH_DONE:
+    case PH_REFUSED:
     case PH_STOPPED:
       if (e == EV_SINGLE) {                        // 再来一轮
         rfid.PCD_AntennaOn();
@@ -722,6 +834,7 @@ void writeLoop(Ev e) {
         tPoll = millis();
         uidStr[0] = 0;
         stopWhy[0] = 0;
+        refuseWhy[0] = 0;
         tDraw = 0;
       }
       break;
