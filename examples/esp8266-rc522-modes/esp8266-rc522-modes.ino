@@ -632,10 +632,17 @@ void writeLoop(Ev e) {
 
 // ── main ──────────────────────────────────────────────────────────────────
 // 板载屏的 I²C 线序（GPIO12/14 谁是 SDA）和地址 0x3C/0x3D 都要试出来
+//   ★ 实测这块 HW-364B 是 **SDA=GPIO14(D5) / SCL=GPIO12(D6)**、地址 0x3C ⇒ 先试这组
+//   每换一组都要重新 INPUT_PULLUP：第一组扫失败会把两脚留在开漏无上拉的状，第二组就再也报不上来 ✗
 void oledInit() {
-  const uint8_t cand[2][2] = { { OLED_PIN_A, OLED_PIN_B }, { OLED_PIN_B, OLED_PIN_A } };
+  const uint8_t cand[2][2] = { { OLED_PIN_B, OLED_PIN_A }, { OLED_PIN_A, OLED_PIN_B } };
   for (uint8_t i = 0; i < 2 && !oledOk; i++) {
+    pinMode(cand[i][0], INPUT_PULLUP);
+    pinMode(cand[i][1], INPUT_PULLUP);
+    delay(5);
     Wire.begin(cand[i][0], cand[i][1]);
+    Wire.setClock(100000);
+    delay(20);
     for (uint8_t a = 0x3C; a <= 0x3D; a++) {
       Wire.beginTransmission(a);
       if (Wire.endTransmission() == 0) {
