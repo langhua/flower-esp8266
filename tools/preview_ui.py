@@ -248,18 +248,18 @@ FN_NAME = ["13.56MHz 信号源", "RFID 读卡", "RFID 写卡", "硬件自检"]
 MENU_TOP, MENU_PITCH = 12, 15      # 左栏四项：基线 12/27/42/57
 BOX_W = 100                        # 高亮块只盖左栏
 SIDE_X, SIDE_Y1, SIDE_Y2 = 101, 30, 45   # 右栏提示（两行）
-ARROW_TAIL = (113, 16)             # 右上角 ↗：尾巴 → 指向 FLASH 键
-ARROW_TIP = (126, 3)
+ARROW_TAIL = (111, 13)             # 水平 →：指向屏幕右侧的 FLASH 键
+ARROW_TIP = (126, 13)
 ARROW_LEG = 6                      # 箭头尖两条边各多长
 
 
 def draw_arrow(c):
-    """字库只有 → ↑ ← ↓，没有斜箭头 ⇒ 直接画：斜线 + 两条短线做箭头尖"""
+    """字库只有 → ↑ ← ↓；这里自己画，箭头尖的两条边沿轴（左上/左下各 6 px）"""
     x0, y0 = ARROW_TAIL
     x1, y1 = ARROW_TIP
     c.line(x0, y0, x1, y1)
-    c.line(x1, y1, x1, y1 + ARROW_LEG)       # 尖的两条边（沿轴），形成朝右上的箭头
-    c.line(x1, y1, x1 - ARROW_LEG, y1)
+    c.line(x1, y1, x1 - ARROW_LEG, y1 - ARROW_LEG // 2)   # 上边
+    c.line(x1, y1, x1 - ARROW_LEG, y1 + ARROW_LEG // 2)   # 下边
 
 
 def draw_menu(font, sel, side1, side2, pad=0, arrow=True):
