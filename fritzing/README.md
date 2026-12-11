@@ -5,11 +5,23 @@
 | `ESP8266-RC522.fzz` | ESP8266（CH340＋0.96" OLED 开发板）＋ RC522。**上＝面包板版**（台架）、**下＝万能板版**（脱机最终形态，飞线连接） | [`docs/zh/esp8266-rc522-field-on.md`](../docs/zh/esp8266-rc522-field-on.md)、[`esp8266-rc522-modes.md`](../docs/zh/esp8266-rc522-modes.md) |
 | `ESP8266-DHT11-LCD1602*.fzz` | 早年的温湿度＋LCD1602（含舵机 / RC522 变体） | `docs/zh/esp8266-dht11-lcd1602.md` 等 |
 
-## 看图用截图，不用 Fritzing 导出的 SVG ✗
+## SVG 导出问题：已修 ✓（原因不在 Fritzing 运行库）
 
-`Fritzing → 导出 → SVG` 对这张图**会丢掉两个模块的本体图形**（只剩针脚圈和导线）——
-用命令行 `Fritzing.exe -svg` 重导也一样，不是操作问题。所以要放进文档的图，一律用
-**界面截图**（`docs/images/*.png`）。
+早先 `Fritzing → 导出 → SVG` 会**丢掉两个模块的本体图形**（只剩针脚圈和导线），
+命令行 `Fritzing.exe -svg` 重导也一样。当时判断是运行库问题 —— **不是**：
+
+| 层 | 怎么回事 | 修法 |
+|---|---|---|
+| 渲染 vs 导出 | Fritzing **屏幕渲染**画整个 svg，**导出**只画 fzp 里 `layers image=` 指定的**具名图层**（`<g id="breadboard">`）| — |
+| `ESP8266 CH340G with SSD1306` | 件的 breadboard svg 里只有 30 个焊盘在图层内，另 210 个本体图形在图层外 | `fritzing-parts-langhua` 用 `tools/fix_bb_layer.py` 补图层、重打 `.fzpz` ✓ |
+| `RFID-RC522-v3`（第三方）| svg 外层是无 `id` 的 `<g>`，188 个图形全在图层外 | 部署脚本 `tools/deploy_ext_parts.py` 安装时自动归一化图层 ✓ |
+
+对照实验可以自己复现：同一台 Fritzing 导出 `gen_part.py` 生成的件（图形全在图层内）
+完全正常 ⇒ 与运行库无关。
+
+现在 **`Fritzing → 导出 → SVG` 直接可用**（实测两件本体的图形全部回来）。
+文档里的图仍用 PNG：导出的 SVG 有 800 KB 上下，塞进 docs 太重；需要矢量图时再导。
+★ 前提：本机装的是**修过的**那两件（`fritzing-parts-langhua` 重新部署一次即可）。
 
 ## 第三方件（许可说明 ✓）
 
