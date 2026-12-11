@@ -248,8 +248,8 @@ FN_NAME = ["13.56MHz 信号源", "RFID 读卡", "RFID 写卡", "硬件自检"]
 MENU_TOP, MENU_PITCH = 12, 15      # 左栏四项：基线 12/27/42/57
 BOX_W = 100                        # 高亮块只盖左栏
 SIDE_X, SIDE_Y1, SIDE_Y2 = 101, 30, 45   # 右栏提示（两行）
-ARROW_TAIL = (111, 13)             # 水平 →：指向屏幕右侧的 FLASH 键
-ARROW_TIP = (126, 13)
+ARROW_TAIL = (111, 11)             # 水平 →：指向屏幕右侧的 FLASH 键
+ARROW_TIP = (126, 11)
 ARROW_LEG = 6                      # 箭头尖两条边各多长
 
 

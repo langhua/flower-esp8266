@@ -238,9 +238,9 @@ void drawFrameContent() {
   // 屏幕右侧画个水平 →，指着板子右侧那颗 FLASH 键（用户：斜箭头指的位置不对）
   //   只在显示"单击/双击"时画：上电那 5 s 的倒计时跟按键无关，别指。
   if (!bootMenu) {
-    u8g2_DrawLine(&u8g2, 111, 13, 126, 13);
-    u8g2_DrawLine(&u8g2, 126, 13, 120, 10);
-    u8g2_DrawLine(&u8g2, 126, 13, 120, 16);
+    u8g2_DrawLine(&u8g2, 111, 11, 126, 11);
+    u8g2_DrawLine(&u8g2, 126, 11, 120, 8);
+    u8g2_DrawLine(&u8g2, 126, 11, 120, 14);
   }
 
   // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
