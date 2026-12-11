@@ -24,8 +24,7 @@
  *   长按（≥1 s）          → 只用于"写卡确认" —— 不可逆的动作**不能**挂在单击上 ✗
  *                          （单击要等 400 ms 判双击，误触代价是刷掉一张卡）
  *
- * 三个功能，都有 **2 分钟倒计时**，超时自动停（载波/轮询都关），按单击再来一轮：
- *   FN_SRC   13.56MHz 信号源：开天线后**绝不轮询** ⇒ 连续 CW，给谐振电容 A/B 用
+ * 三个功能，都有 **2 分钟倒计时**，超时自动停（载波/轮询都关），按单击再来一轮： *   FN_SRC   13.56MHz 信号源：开天线后**绝不轮询** ⇒ 连续 CW，给谐振电容 A/B 用
  *   FN_READ  读卡：屏上显示类型 + UID（第 4 块内容打到串口）
  *   FN_WRITE 写卡：读到 MIFARE Classic → 显示 UID → **长按 1 s** 确认 → 把各扇区
  *            **数据块**写 0（即"空卡"）
@@ -34,8 +33,13 @@
  *
  * 显示：板载 0.96" **单色** OLED（SSD1306 128×64，1 bit/像素）
  *   没有颜色可用 ⇒ 状态只靠文字 / `n/N` / 分隔线 / 反白框区分 ✓（别设计"绿色=好" ✗）
- *   字库 `u8g2_font_wqy12_t_chinese1`：中文字形，实测只多 7.5 KB flash ✓
+ *   字库 `u8g2_font_wqy12_t_gb2312a`：中文字形（109 KB flash），实测覆盖本文件全部字形
  *   128 px ÷ 12 px ⇒ **每行最多 10 个汉字**，文案必须短 ✓
+ *
+ * 硬件自检（脱机用必须能看出来 ✗→✓）：
+ *   上电读 VersionReg ＋ 回读 TxControlReg（验证"写"也通）⇒ 不过就整屏报错并每 1 s 重试；
+ *   运行中每 2 s 复查一次，掉线立刻关场并跳错误页，绝不让"正在发射"挂着骗人 ✓
+ *   ★ 库的坑：MFRC522::PCD_Init() 结尾自己会 PCD_AntennaOn() ⇒ 该关场的地方都要显式关 ✗→✓
  *
  * 库：MFRC522（miguelbalboa/rfid）＋ U8g2
  */
@@ -99,6 +103,16 @@ char     uidStr[24] = {0};            // "A1 B2 C3 D4"
 char     stopWhy[16] = {0};           // "2分钟到" / "手动停止"
 uint8_t  wrOk = 0, wrFail = 0;        // 写卡结果
 
+// 硬件自检：RC522 没接上就**别装作在发场**（脱机用时屏幕上必须能看出来 ✗→✓）
+bool     hwError   = false;
+uint8_t  rfidVer   = 0;
+char     errDetail[24] = {0};
+uint32_t tHwRetry  = 0;
+uint32_t tHealth   = 0;
+
+#define HW_RETRY_MS  1000              // 出错后每隔多久自动重试
+#define HEALTH_MS    2000              // 运行中每隔多久复查一次版本寄存器
+
 // ── EEPROM：只存"上次选的功能"─────────────────────────────────────────────
 void loadFn() {
   EEPROM.begin(8);
@@ -160,6 +174,68 @@ void fmtLeft(uint32_t msLeft, char *out, size_t n) {
   if (left < 0) left = 0;                          // 到点那一瞬间别算出天文数字
   unsigned s = ((unsigned)left + 999) / 1000;
   snprintf(out, n, "%u:%02u", s / 60, s % 60);
+}
+
+// ── RC522 自检：版本寄存器 ＋ 天线使能位回读 ───────────────────────────────
+// 只读版本号是不够的：SPI 写不进去时读回 0x00/0xFF，而"读得到但写不进"的接法
+// （MISO 通、MOSI 断）也会给出非 0 版本号 ⇒ 再回读一次 TxControlReg，
+// 两个 TX 使能位都为 1 才说明**写通路**也通 ✓
+bool probeRc522() {
+  rfid.PCD_Init();
+  delay(20);
+  rfidVer = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  if (rfidVer == 0x00 || rfidVer == 0xFF) {
+    snprintf(errDetail, sizeof errDetail, "版本号 0x%02X", rfidVer);
+    rfid.PCD_AntennaOff();             // PCD_Init() 结尾会自己开天线，失败也要关掉
+    return false;
+  }
+  rfid.PCD_AntennaOn();
+  byte tx = rfid.PCD_ReadRegister(MFRC522::TxControlReg);
+  rfid.PCD_AntennaOff();
+  if ((tx & 0x03) != 0x03) {           // TX1RFEn / TX2RFEn 没置上 ⇒ MOSI 或 RST 有问题
+    snprintf(errDetail, sizeof errDetail, "天线位 0x%02X", tx);
+    return false;
+  }
+  return true;
+}
+void drawHwError() {
+  char l3[24];
+  snprintf(l3, sizeof l3, "查 SPI 线与 3V3");
+  draw4("RC522 未检测到", errDetail, l3, "重试中 双击=立刻");
+}
+
+void enterHwError(const char *why, uint8_t ver) {
+  rfidVer = ver;
+  snprintf(errDetail, sizeof errDetail, "%s", why);
+  rfid.PCD_AntennaOff();               // 出问题先关场，别留个"假装在发"的状态
+  hwError = true;
+  tHwRetry = millis();
+  tDraw = 0;
+  Serial.printf("RC522 ERROR: %s (ver 0x%02X)\n", errDetail, rfidVer);
+  drawHwError();
+}
+
+// 出错屏：每 1 s 自动重试，双击立刻重试；通了就回菜单
+void hwLoop(Ev e) {
+  bool force = (e == EV_DOUBLE);
+  if (force || millis() - tHwRetry >= HW_RETRY_MS) {
+    tHwRetry = millis();
+    if (probeRc522()) {
+      hwError = false;
+      rfid.PCD_AntennaOff();
+      rfid.PCD_SetAntennaGain(rfid.RxGain_max);
+      Serial.printf("RC522 OK: version 0x%02X\n", rfidVer);
+      inMenu = true;
+      bootMenu = true;                 // 修好了重新给 5 s 选择时间
+      tMenu = millis();
+      tDraw = 0;
+      drawMenu();
+      return;
+    }
+    drawHwError();
+    return;
+  }
+  if (millis() - tDraw > 500) { tDraw = millis(); drawHwError(); }
 }
 
 // ── 进入 / 退出功能 ───────────────────────────────────────────────────────
@@ -542,22 +618,43 @@ void setup() {
   memset(key_default.keyByte, 0xFF, sizeof(key_default.keyByte));   // 出厂密钥
 
   SPI.begin();
-  rfid.PCD_Init();
-  delay(50);
-  rfid.PCD_AntennaOff();                 // 先别发场，等用户选
-  rfid.PCD_SetAntennaGain(rfid.RxGain_max);
-  Serial.printf("MFRC522 version: 0x%02X\n", rfid.PCD_ReadRegister(MFRC522::VersionReg));
 
   loadFn();
   tMenu = millis();
   tDraw = 0;
   inMenu = true;
   bootMenu = true;
-  drawMenu();
+
+  if (!probeRc522()) {                   // ★ 没接上就上屏报错，而不是"假装在发场"
+    hwError = true;                      // errDetail 已由 probeRc522 填好
+    tHwRetry = millis();
+    Serial.printf("MFRC522 ERROR: %s\n", errDetail);
+    drawHwError();
+  } else {
+    rfid.PCD_AntennaOff();               // 先别发场，等用户选
+    rfid.PCD_SetAntennaGain(rfid.RxGain_max);
+    Serial.printf("MFRC522 version: 0x%02X\n", rfidVer);
+    drawMenu();
+  }
 }
 
 void loop() {
   Ev e = pollButton();
+
+  if (hwError) {                       // 硬件错误屏：自动重试 / 双击立刻重试
+    hwLoop(e);
+    return;
+  }
+
+  // 运行中复查：接线被扯掉时屏上要立刻能看出来，别让"正在发射"一直挂着
+  if (millis() - tHealth > HEALTH_MS) {
+    tHealth = millis();
+    uint8_t v = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+    if (v == 0x00 || v == 0xFF) {
+      enterHwError("运行中失联", v);
+      return;
+    }
+  }
 
   if (inMenu) {
     menuLoop(e);
