@@ -68,6 +68,7 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 * [ESP8266 RC522读卡](docs/zh/esp8266-rc522-onenet-mqtts.md)
 * [ESP8266 两个RC522读卡](docs/zh/esp8266-2rc522-onenet-mqtts.md)
 * [ESP8266 + RC522 做13.56MHz持续场源](docs/zh/esp8266-rc522-field-on.md)
+* [ESP8266 + RC522 脱机多用场源（OLED + FLASH 键切模式）](docs/zh/esp8266-rc522-modes.md)
 
 <br/>
 

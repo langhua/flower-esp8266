@@ -3,15 +3,19 @@ rem ===========================================================================
 rem  Build + upload for examples\esp8266-rc522-field-on
 rem  (RC522 as a continuous 13.56 MHz field source)
 rem
-rem  Usage:  tools\flash.cmd COM4
+rem  Usage:  tools\flash.cmd COM4 [sketch-folder]
 rem          (find the port with:  arduino-cli board list)
+rem          sketch-folder defaults to esp8266-rc522-field-on;
+rem          use esp8266-rc522-modes for the OLED multi-mode build.
 rem
 rem  Board : ESP-12E / ESP-12F module  ==  FQBN esp8266:esp8266:nodemcuv2
 rem  Needs : arduino-cli on PATH, esp8266 core 3.1.2, library MFRC522 1.4.12
 rem ===========================================================================
 setlocal
 set FQBN=esp8266:esp8266:nodemcuv2
-set SKETCH=%~dp0..\examples\esp8266-rc522-field-on
+rem 2nd arg = sketch folder name (default = esp8266-rc522-field-on)
+if "%~2"=="" (set SKETCHNAME=esp8266-rc522-field-on) else (set SKETCHNAME=%~2)
+set SKETCH=%~dp0..\examples\%SKETCHNAME%
 set LOG=%TEMP%\arduino_upload.log
 set PORT=%~1
 
