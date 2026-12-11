@@ -226,22 +226,30 @@ class Canvas:
 
 FN_NAME = ["13.56MHz 信号源", "RFID 读卡", "RFID 写卡", "硬件自检"]
 
+# 菜单排版（固件里的常量，两边必须一致）
+MENU_TOP, MENU_PITCH = 12, 15      # 左栏四项：基线 12/27/42/57
+BOX_W = 100                        # 高亮块只盖左栏
+SIDE_X, SIDE_Y1, SIDE_Y2 = 101, 30, 45   # 右栏提示（两行）
 
-def draw_menu(font, sel, hint, pitch, top, pad):
-    # 高亮框的上下沿和 sketch 用同一套算法：CJK 字形高度 + y 偏移
+
+def draw_menu(font, sel, side1, side2, pad=0):
     cjk_h, cjk_y = font.glyph("读")[1], font.glyph("读")[3]
     top_off = cjk_h + cjk_y                       # wqy12: 11 + (-1) = 10
-    box_h = cjk_h + 2 * pad
     c = Canvas()
     for i, name in enumerate(FN_NAME):
         if i == sel:
             continue
-        c.text(font, 4, top + i * pitch, name)
-    c.text(font, 0, hint[0], hint[1])
-    by = top + sel * pitch - top_off - pad
-    c.box(0, by, 128, box_h, 1)
-    c.text(font, 4, top + sel * pitch, FN_NAME[sel], color=0)
+        c.text(font, 2, MENU_TOP + i * MENU_PITCH, name)
+    by = MENU_TOP + sel * MENU_PITCH - top_off - pad
+    c.box(0, by, BOX_W, cjk_h + 2 * pad, 1)
+    c.text(font, 2, MENU_TOP + sel * MENU_PITCH, FN_NAME[sel], color=0)
+    c.text(font, SIDE_X, SIDE_Y1, side1)
+    c.text(font, SIDE_X, SIDE_Y2, side2)
     return c
+
+
+def f_text_width(font, s):
+    return sum(font.glyph(ch)[4] for ch in s)
 
 
 def draw_lines(font, lines, top, pitch):
@@ -277,14 +285,21 @@ def main():
         print("   %r w=%d h=%d x=%d y=%d adv=%d" % (ch, w, h, x0, y0, adv))
 
     outs = []
-    outs.append(draw_menu(f, 0, (a.hint_y, "5 s 后自动进入"), a.pitch, a.top, a.pad)
+    outs.append(draw_menu(f, 0, "5s后", "进入", a.pad)
                 .save(os.path.join(OUT_DIR, "menu_sel0_%s.png" % a.font)))
-    outs.append(draw_menu(f, 1, (a.hint_y, "单击换 双击进"), a.pitch, a.top, a.pad)
+    outs.append(draw_menu(f, 1, "单击", "双击", a.pad)
                 .save(os.path.join(OUT_DIR, "menu_sel1_%s.png" % a.font)))
+    outs.append(draw_menu(f, 3, "3s后", "进入", a.pad)
+                .save(os.path.join(OUT_DIR, "menu_sel3_%s.png" % a.font)))
     outs.append(draw_lines(f, ["13.56MHz 信号源", "正在发射信号", "剩余 1:47", "单击=停 双击=菜单"],
-                           a.top, 14).save(os.path.join(OUT_DIR, "src_%s.png" % a.font)))
+                           12, 14).save(os.path.join(OUT_DIR, "src_%s.png" % a.font)))
     outs.append(draw_lines(f, ["RC522 未检测到", "读到全是 0xFF", "查 3V3/GND/SPI", "重试中 双击=立刻"],
-                           a.top, 14).save(os.path.join(OUT_DIR, "err_%s.png" % a.font)))
+                           12, 14).save(os.path.join(OUT_DIR, "err_%s.png" % a.font)))
+    # 量一下左栏最宽的一项，确认没压到右栏（BOX_W = 100）
+    widest = max(f_text_width(f, n) for n in FN_NAME)
+    print("左栏最长项宽 %d px（高亮块 %d px，右栏 x=%d）" % (widest, BOX_W, SIDE_X))
+    print("右栏 '单击'/'双击' 宽 %d px，'5s后' 宽 %d px"
+          % (f_text_width(f, "单击"), f_text_width(f, "5s后")))
     for p in outs:
         print("->", p)
     return 0

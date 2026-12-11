@@ -109,8 +109,12 @@ enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 //   所以不会像 U8g2 分页模式那样跟页裁剪/页地址纠缠。
 enum FrameKind { FK_NONE = 0, FK_LINES, FK_MENU };
 #define TILE_ROWS 8              // 128x64 屏 = 8 行图块
-#define MENU_TOP   12            // 菜单第一行基线
-#define MENU_PITCH 13            // 菜单行距（汉字点阵 11 px ⇒ 13 留 2 px 空隙）
+#define MENU_TOP   12            // 菜单左栏第一行基线
+#define MENU_PITCH 15            // 左栏行距（汉字点阵 11 px ⇒ 15 留 4 px 空隙）
+#define MENU_BOX_W 100           // 高亮块只盖左栏，右栏留给提示
+#define MENU_SIDE_X 101          // 右栏 x
+#define MENU_SIDE_Y1 30          // 右栏第一行基线
+#define MENU_SIDE_Y2 45          // 右栏第二行基线
 
 RC522Soft rfid(SS_PIN, RST_PIN, SCK_PIN, MOSI_PIN, MISO_PIN);
 
@@ -211,30 +215,33 @@ void drawFrameContent() {
     return;
   }
 
-  // 菜单布局：行距 13 px（基线 12/25/38/51），底部 63 一行小提示。
-  // ★ 汉字点阵是 11x11（advance 12），行距给到 13 才不会一项贴着上一项；
-  //   12 px 行距时字形之间只剩 1 px，看着像"字都糊在一起"。
-  // ★ 原来"标题＋四项"把行距压到 12 但标题只隔 1 px，反白条会贴上标题 ⇒ 去掉标题行。
-  char hint[26];
+  // 菜单：**左栏 4 行 ＋ 右栏提示**（用户要求：提示挪到右侧栏，左栏行距就能放宽到 15 px）
+  //   左栏基线 12/27/42/51…（MENU_PITCH=15），高亮块只盖左栏 0..99 px；
+  //   右栏基线 30/45 两行：上电时是"Ns后 / 进入"，平时是"单击 / 双击"。
+  // ★ 汉字点阵 11x11、ASCII 8 px 高（字库自带比例）；行距 12 px 时只剩 1 px 缝，看着像糊在一起。
+  char s1[12], s2[12];
   if (bootMenu) {
     uint32_t leftMs = (millis() - tMenu < MENU_AUTO_MS) ? (MENU_AUTO_MS - (millis() - tMenu)) : 0;
-    snprintf(hint, sizeof hint, "%u s 后自动进入", (unsigned)((leftMs + 999) / 1000));
+    snprintf(s1, sizeof s1, "%us后", (unsigned)((leftMs + 999) / 1000));   // 最多 1 位数字，别撑出屏
+    snprintf(s2, sizeof s2, "进入");
   } else {
-    snprintf(hint, sizeof hint, "单击换 双击进");
+    snprintf(s1, sizeof s1, "单击");
+    snprintf(s2, sizeof s2, "双击");
   }
   for (uint8_t i = 0; i < FN_COUNT; i++) {
     if (i == sel) continue;
-    u8g2_DrawUTF8(&u8g2, 4, MENU_TOP + i * MENU_PITCH, FN_NAME[i]);
+    u8g2_DrawUTF8(&u8g2, 2, MENU_TOP + i * MENU_PITCH, FN_NAME[i]);
   }
-  u8g2_DrawUTF8(&u8g2, 2, 63, hint);
+  u8g2_DrawUTF8(&u8g2, MENU_SIDE_X, MENU_SIDE_Y1, s1);
+  u8g2_DrawUTF8(&u8g2, MENU_SIDE_X, MENU_SIDE_Y2, s2);
 
   // ★ 高亮：**填实心块 + 黑字**，不用 XOR。
   //   XOR（setDrawColor(2)）依赖屏上现有像素，一旦某帧没刷新干净就会叠出残影、
   //   每刷一轮更乱（实测：出现两条并排的高亮带、字被切一半）⇒ 改成显式填色 ✓
   u8g2_SetDrawColor(&u8g2, 1);
-  u8g2_DrawBox(&u8g2, 0, MENU_TOP + sel * MENU_PITCH - 10, 128, 11);
+  u8g2_DrawBox(&u8g2, 0, MENU_TOP + sel * MENU_PITCH - 10, MENU_BOX_W, 11);
   u8g2_SetDrawColor(&u8g2, 0);
-  u8g2_DrawUTF8(&u8g2, 4, MENU_TOP + sel * MENU_PITCH, FN_NAME[sel]);
+  u8g2_DrawUTF8(&u8g2, 2, MENU_TOP + sel * MENU_PITCH, FN_NAME[sel]);
   u8g2_SetDrawColor(&u8g2, 1);
 }
 
