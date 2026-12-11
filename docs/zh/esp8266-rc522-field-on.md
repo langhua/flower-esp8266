@@ -77,7 +77,9 @@
 
 ![ESP8266 + RC522 接线图](../images/esp8266-rc522-field-on.png)
 
-> 图源：[`fritzing/ESP8266-RC522.fzz`](../../fritzing/ESP8266-RC522.fzz)（Fritzing 面包板视图截图）。
+> 图源：Fritzing 面包板视图截图（`docs/images/esp8266-rc522-field-on.png`）。
+> ★ 那版 `ESP8266-RC522.fzz` 已被软 SPI 版的 [`ESP8266-SSD1306-RC522.fzz`](../../fritzing/ESP8266-SSD1306-RC522.fzz) 取代；
+> 两者接线**不同**（本页是硬件 SPI：SS=D8、SCK=D5、MOSI=D7、MISO=D6、RST=D3）✗，别照那张新图接本页。
 > 图里两块板：**上＝面包板版**（台架用）、**下＝万能板版**（脱机最终形态，飞线连接）。
 > 这张图用的是**截图**；Fritzing 的 SVG 导出早先会丢掉这两个模块的本体图形（只留针脚），
 > 已查明是**件的 svg 缺具名图层**（不是运行库问题）并修好，详见 [`fritzing/README.md`](../../fritzing/README.md)。

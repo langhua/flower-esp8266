@@ -2,8 +2,12 @@
 
 | 文件 | 画的什么 | 用在 |
 |---|---|---|
-| `ESP8266-RC522.fzz` | ESP8266（CH340＋0.96" OLED 开发板）＋ RC522。**上＝面包板版**（台架）、**下＝万能板版**（脱机最终形态，飞线连接） | [`docs/zh/esp8266-rc522-field-on.md`](../docs/zh/esp8266-rc522-field-on.md)、[`esp8266-rc522-modes.md`](../docs/zh/esp8266-rc522-modes.md) |
+| `ESP8266-SSD1306-RC522.fzz` | ESP8266（CH340＋0.96" OLED 开发板）＋ RC522，**软件 SPI 版接线**。**上＝面包板版**（台架）、**下＝万能板版**（脱机最终形态，点到点飞线）| [`esp8266-rc522-modes.md`](../docs/zh/esp8266-rc522-modes.md) |
 | `ESP8266-DHT11-LCD1602*.fzz` | 早年的温湿度＋LCD1602（含舵机 / RC522 变体） | `docs/zh/esp8266-dht11-lcd1602.md` 等 |
+
+> ★ 旧的 `ESP8266-RC522.fzz`（**硬件 SPI** 版接线：SS=D8、SCK=D5、MOSI=D7、MISO=D6、RST=D3/D0）
+> 已被上面这份取代 —— 那张图对应 [`esp8266-rc522-field-on.md`](../docs/zh/esp8266-rc522-field-on.md)
+> 用的接线，而**两版接线完全不同** ✗。field-on 那页的图仍在 `docs/images/esp8266-rc522-field-on.png`。
 
 ## SVG 导出问题：已修 ✓（原因不在 Fritzing 运行库）
 
