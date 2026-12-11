@@ -7,6 +7,10 @@
 
 代码：[`examples/esp8266-rc522-modes/esp8266-rc522-modes.ino`](../../examples/esp8266-rc522-modes/esp8266-rc522-modes.ino)
 
+> 只想要「发场」这一个功能、不在意屏上显示什么 ⇒ 用更简单的
+> [ESP8266 + RC522 做 13.56 MHz 持续场源](esp8266-rc522-field-on.md)
+> （无按键无屏、通电即发场；它的 `RST` 接 D3 也行，本页**必须** D0 ✗）。
+
 ## ★ 必须先改一处接线
 
 ![ESP8266 + RC522 接线图](../images/esp8266-rc522-field-on.png)

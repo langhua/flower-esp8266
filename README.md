@@ -67,8 +67,8 @@ http://arduino.esp8266.com/stable/package_esp8266com_index.json
 * [ESP8266接受OneNET MQTTS命令](docs/zh/esp8266-onenet-mqtts-command.md)
 * [ESP8266 RC522读卡](docs/zh/esp8266-rc522-onenet-mqtts.md)
 * [ESP8266 两个RC522读卡](docs/zh/esp8266-2rc522-onenet-mqtts.md)
-* [ESP8266 + RC522 做13.56MHz持续场源](docs/zh/esp8266-rc522-field-on.md)
-* [ESP8266 + RC522 脱机多用场源（OLED + FLASH 键切模式）](docs/zh/esp8266-rc522-modes.md)
+* [ESP8266 + RC522 做13.56MHz持续场源](docs/zh/esp8266-rc522-field-on.md)（**只会发场**，无屏无按键，通电即工作）
+* [ESP8266 + RC522 脱机多用场源（OLED + FLASH 键切模式）](docs/zh/esp8266-rc522-modes.md)（发场 / 停场 / 读卡 / 刷空卡，屏上显示当前模式）
 
 <br/>
 
