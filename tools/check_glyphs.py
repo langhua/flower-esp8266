@@ -94,6 +94,12 @@ def main():
     ap.add_argument("-u", "--u8g2-fonts-c", default=DEF_FONTS_C)
     a = ap.parse_args()
 
+    # Windows 控制台默认 GBK，打 "✓/✗" 会 UnicodeEncodeError 把检查本身搞成失败退出
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     data = io.open(a.u8g2_fonts_c, encoding="latin-1").read()
     has = make_has(font_blob(a.font, data))
 

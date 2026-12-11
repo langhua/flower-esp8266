@@ -42,29 +42,12 @@ def main():
     s.reset_input_buffer()
 
     if args.reset:
-        # 复位后 CH340 有时会短暂"掉线"（读会报 PermissionError）⇒ 关掉重开再收
+        # ★ 不要 close 再 reopen：一关一开正好把复位后头几百毫秒的启动日志吞掉
+        #   （实测只剩 5 s 后才打的 "menu auto-enter"，banner 全没了）。
+        #   复位时 CH340 可能短暂掉线 ⇒ 让下面的读循环去重连。
         s.rts = True
         time.sleep(0.15)
         s.rts = False
-        time.sleep(0.4)
-        s.close()
-        for _ in range(6):
-            try:
-                s = serial.Serial()
-                s.port = args.port
-                s.baudrate = args.baud
-                s.timeout = 0.2
-                s.dtr = False
-                s.rts = False
-                s.open()
-                break
-            except Exception:
-                time.sleep(0.5)
-        time.sleep(0.2)
-        try:
-            s.reset_input_buffer()
-        except Exception:
-            pass
 
     print("# %s @ %d 8N1  收 %.0f 秒（Ctrl+C 结束）" % (args.port, args.baud, args.seconds))
     t0 = time.time()
@@ -74,8 +57,25 @@ def main():
             try:
                 data = s.read(512)
             except Exception as e:               # 端口被拔/复位时 CH340 可能短暂消失
-                print("# 读失败: %s" % e)
-                break
+                if not getattr(s, "is_open", True):
+                    print("# 读失败: %s（重连中）" % e)
+                try:
+                    s.close()
+                except Exception:
+                    pass
+                for _ in range(40):              # 尽快抢回端口：慢一点启动日志就被吞掉了
+                    try:
+                        s = serial.Serial()
+                        s.port = args.port
+                        s.baudrate = args.baud
+                        s.timeout = 0.2
+                        s.dtr = False
+                        s.rts = False
+                        s.open()
+                        break
+                    except Exception:
+                        time.sleep(0.02)
+                continue
             if data:
                 got += len(data)
                 sys.stdout.write(data.decode("utf-8", "replace"))

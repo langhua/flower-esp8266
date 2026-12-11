@@ -52,9 +52,9 @@
  */
 
 #include "RC522Soft.h"          // ★ 本目录里的软 SPI 改版（不是 Arduino 库里那份）
-#include <Wire.h>
 #include <U8g2lib.h>
 #include <EEPROM.h>
+#include <OneButton.h>         // 单击/双击/长按交给它（自己写的状态机双击窗口太紧，按不出来）
 
 // ── 引脚 ───────────────────────────────────────────────────────────────────
 #define SS_PIN   D1            // GPIO5   软 SPI 片选
@@ -68,8 +68,8 @@
 
 // ── 交互参数 ───────────────────────────────────────────────────────────────
 #define DEBOUNCE_MS     30     // 机械抖动
-#define LONG_MS       1000     // 长按 ≥1 s（只有写卡确认用它）
-#define DOUBLE_MS      400     // 双击窗口；单击要等这么久才生效
+#define LONG_MS        900     // 长按 ≥0.9 s（只有写卡确认用它）
+#define DOUBLE_MS      600     // 双击窗口：第二下落在这段时间内就算双击（OneButton clickTicks）
 #define MENU_AUTO_MS  5000     // 上电后菜单停留多久自动进入上次功能
 #define BOOT_GUARD_MS  800     // 上电/复位后这段时间不认按键（否则复位沿会被当成一次单击）
 #define RUN_MS      120000UL   // 每个功能 2 分钟倒计时
@@ -102,13 +102,20 @@ enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 #define OLED_PIN_A 12          // GPIO12 = D6
 #define OLED_PIN_B 14          // GPIO14 = D5
 
+// ── 帧调度（软 I²C 整屏要 185 ms，必须拆成"每 loop 只发 1 页"，见 frameStep）──
+enum FrameKind { FK_NONE = 0, FK_LINES, FK_MENU };
+
 RC522Soft rfid(SS_PIN, RST_PIN, SCK_PIN, MOSI_PIN, MISO_PIN);
 
-u8g2_t   u8g2;                 // 屏对象
-bool     oledOk  = false;      // 探测到屏没有
-uint8_t  oledAddr = 0;         // 0x3C / 0x3D
-uint8_t  oledSda = OLED_PIN_A; // 探测出来的线序
-uint8_t  oledScl = OLED_PIN_B;
+u8g2_t    u8g2;                // 屏对象
+bool      oledOk  = false;     // 探测到屏没有
+uint8_t   oledAddr = 0;        // 0x3C / 0x3D
+uint8_t   oledSda = OLED_PIN_A; // 探测出来的线序
+uint8_t   oledScl = OLED_PIN_B;
+char      frameLine[4][26];    // 四行文字（画之前先拷进来：调用点的缓冲区是局部的）
+FrameKind frameKind  = FK_NONE;
+bool      frameDirty = false;  // 有新内容要发
+bool      frameBusy  = false;  // 一帧还没发完
 
 RC522Soft::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
 
@@ -156,24 +163,43 @@ void saveFn(uint8_t f) {
 }
 
 // ── 屏 ────────────────────────────────────────────────────────────────────
+// ★ 屏用 U8g2 的**分页模式**（`..._1_`）＋ 每 loop 只推一页：
+//   软 I²C 整屏 1024 字节要 **185 ms**，一次 `SendBuffer()` 发完的话这 185 ms 里
+//   按键完全采不到（OneButton 只能靠 tick 采样）⇒ 双击/单击又被吃掉。
+//   分 8 页发，每页 ~23 ms，loop 在页与页之间就能回去采按键 ✓
+//   `draw4()` / `drawMenu()` 现在只是"把内容记下来并标脏"，真正发送在 frameStep()。
 void draw4(const char *l1, const char *l2 = nullptr, const char *l3 = nullptr,
            const char *l4 = nullptr) {
   if (!oledOk) return;                 // 屏没探测到就什么都不画（功能照常跑）
-  u8g2_ClearBuffer(&u8g2);
-  u8g2_SetFontMode(&u8g2, 1);          // 透明背景
-  u8g2_SetDrawColor(&u8g2, 1);
-  u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
-  u8g2_DrawUTF8(&u8g2, 0, 12, l1);
-  if (l2) u8g2_DrawUTF8(&u8g2, 0, 26, l2);
-  if (l3) u8g2_DrawUTF8(&u8g2, 0, 40, l3);
-  if (l4) u8g2_DrawUTF8(&u8g2, 0, 54, l4);
-  u8g2_SendBuffer(&u8g2);
+  const char *src[4] = { l1, l2, l3, l4 };
+  for (uint8_t i = 0; i < 4; i++) {
+    if (!src[i]) { frameLine[i][0] = 0; continue; }
+    strncpy(frameLine[i], src[i], sizeof frameLine[i] - 1);   // 拷一份：调用点的是局部缓冲
+    frameLine[i][sizeof frameLine[i] - 1] = 0;
+  }
+  frameKind  = FK_LINES;
+  frameDirty = true;
 }
 
 void drawMenu() {
   if (!oledOk) return;
+  frameKind  = FK_MENU;
+  frameDirty = true;
+}
 
-  // 布局：四项各占 12 px（基线 12/24/36/48），底部 62 一行小提示。
+// 当前页要画的内容（一帧里会被调用 8 次，每次画进当前页的 128 字节缓冲）
+void drawFrameContent() {
+  u8g2_SetFontMode(&u8g2, 1);          // 透明背景
+  u8g2_SetDrawColor(&u8g2, 1);
+  u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
+
+  if (frameKind != FK_MENU) {
+    for (uint8_t i = 0; i < 4; i++)
+      if (frameLine[i][0]) u8g2_DrawUTF8(&u8g2, 0, 12 + i * 14, frameLine[i]);
+    return;
+  }
+
+  // 菜单布局：四项各占 12 px（基线 12/24/36/48），底部 62 一行小提示。
   // ★ 原来"标题＋四项"把行距压到 12 但标题只隔 1 px，反白条会贴上标题 ⇒ 去掉标题行。
   char hint[26];
   if (bootMenu) {
@@ -182,12 +208,6 @@ void drawMenu() {
   } else {
     snprintf(hint, sizeof hint, "单击换 双击进");
   }
-
-  u8g2_ClearBuffer(&u8g2);
-  u8g2_SetFontMode(&u8g2, 1);
-  u8g2_SetDrawColor(&u8g2, 1);
-  u8g2_SetFont(&u8g2, u8g2_font_wqy12_t_gb2312a);
-  // 先画没选中的项
   for (uint8_t i = 0; i < FN_COUNT; i++) {
     if (i == sel) continue;
     u8g2_DrawUTF8(&u8g2, 4, 12 + i * 12, FN_NAME[i]);
@@ -202,7 +222,26 @@ void drawMenu() {
   u8g2_SetDrawColor(&u8g2, 0);
   u8g2_DrawUTF8(&u8g2, 4, 12 + sel * 12, FN_NAME[sel]);
   u8g2_SetDrawColor(&u8g2, 1);
-  u8g2_SendBuffer(&u8g2);
+}
+
+// 每 loop 推一页；有新内容就从头开一帧
+void frameStep() {
+  if (!oledOk) { frameDirty = false; return; }
+  if (!frameBusy) {
+    if (!frameDirty) return;
+    frameDirty = false;
+    frameBusy  = true;
+    u8g2_FirstPage(&u8g2);
+    drawFrameContent();
+    return;
+  }
+  if (u8g2_NextPage(&u8g2)) drawFrameContent();   // 上一页已发完，接着画下一页
+  else                      frameBusy = false;
+}
+
+// 马上把一帧发完（后面要阻塞几秒时用，比如写卡前先把"正在写卡"画出来）
+void frameFlush() {
+  for (uint8_t i = 0; i < 40 && (frameBusy || frameDirty); i++) frameStep();
 }
 
 // mm:ss
@@ -280,7 +319,6 @@ void enterFn(uint8_t f) {
   fn = f;
   inMenu = false;
   bootMenu = false;
-  if (oledOk) u8g2_ClearDisplay(&u8g2);   // 换屏前先整屏清一次（防上一屏的残留）
   ph = (f == FN_SRC) ? PH_INIT : PH_RUN;   // 场源要先"初始化"再把载波打开
   tPhase = millis();
   tPoll = millis();
@@ -302,7 +340,6 @@ void backToMenu() {
   inMenu = true;
   bootMenu = false;                      // 从功能返回菜单 ⇒ 不再 5 s 自动进入
   tMenu = millis();
-  if (oledOk) u8g2_ClearDisplay(&u8g2);   // 整屏清一次，避免带着上一屏的残留
   Serial.println("-- back to menu --");
   drawMenu();
 }
@@ -316,6 +353,9 @@ void stopSrc(const char *why) {
 }
 
 // ── 按键：单击 / 双击 / 长按 ───────────────────────────────────────────────
+//   用 OneButton（和 GuanDanMate v8 同一套做法）：它内部按"抖动窗口/双击窗口/长按阈值"
+//   三段计时，第二下只要落在 clickTicks 内就算双击。自己手写的那版只给 400 ms 窗口，
+//   实测连按经常被判成两次单击（高亮跳两格），这里交给库。
 Ev  q[4];                              // 极小的环形队列（一次 loop 最多产 1 个事件）
 uint8_t qHead = 0, qTail = 0;
 
@@ -331,63 +371,43 @@ Ev pop() {
   return e;
 }
 
-Ev pollButton() {
-  static bool     down = false;
-  static bool     longFired = false;
-  static bool     pendingClick = false;  // 松开了一次，但还在等第二下（双击窗口）
-  static uint32_t tEdge = 0, tDown = 0, tShort = 0;
+OneButton btn(BTN_PIN, true, true);    // 按下为低、内部上拉
+bool btnArmed = false;                 // 上电防误触（见 pollButton）
 
-  bool raw = (digitalRead(BTN_PIN) == LOW);
+void onBtnClick()       { if (btnArmed) push(EV_SINGLE); }
+void onBtnDoubleClick() { if (btnArmed) push(EV_DOUBLE); }
+void onBtnLongStart()   { if (btnArmed) push(EV_LONG); }
+
+void btnInit() {
+  btn.setup(BTN_PIN, INPUT_PULLUP, true);
+  btn.setDebounceTicks(DEBOUNCE_MS);
+  btn.setClickTicks(DOUBLE_MS);        // 第二下在这段时间内 ⇒ 双击
+  btn.setPressTicks(LONG_MS);          // 按住超过这么久 ⇒ 长按
+  btn.attachClick(onBtnClick);
+  btn.attachDoubleClick(onBtnDoubleClick);
+  btn.attachLongPressStart(onBtnLongStart);
+}
+
+Ev pollButton() {
   uint32_t now = millis();
+  btn.tick();
 
   // ★ 上电/复位后要先"看到按键松开并稳定 300 ms"才开始认事件。
-  //   原因：复位瞬间 DTR/RTS 会把 GPIO0 拉低约 1 s，直接按 800 ms 一刀切仍会漏到
+  //   原因：复位瞬间 DTR/RTS 会把 GPIO0 拉低约 1 s，直接一刀切时间点仍会漏到
   //   一次"按下→松开"⇒ 被当成单击，高亮项被挪一格（实测日志每次复位都有 sel -> 1）
-  static bool armed = false;
   static uint32_t tReleased = 0;
-  if (!armed) {
-    if (!raw) {
+  if (!btnArmed) {
+    if (digitalRead(BTN_PIN) == HIGH) {
       if (tReleased == 0) tReleased = now;
       else if (now > BOOT_GUARD_MS && now - tReleased > 300) {
-        armed = true;
-        down = false;
-        longFired = false;
-        pendingClick = false;
-        tEdge = now;
+        btnArmed = true;
+        btn.reset();                   // 丢掉防误触期间累积的状态
+        qHead = qTail;
       }
     } else {
       tReleased = 0;
     }
     return EV_NONE;
-  }
-
-  if (raw != down && now - tEdge > DEBOUNCE_MS) {
-    tEdge = now;
-    down = raw;
-    if (down) {                          // ── 按下
-      tDown = now;
-      longFired = false;
-    } else if (!longFired) {             // ── 松开且没走过长按 ⇒ 可能是单击
-      if (pendingClick && now - tShort <= DOUBLE_MS) {
-        pendingClick = false;            // 第二下到了 ⇒ 双击
-        push(EV_DOUBLE);
-      } else {
-        pendingClick = true;
-        tShort = now;
-      }
-    }
-  }
-
-  if (down && !longFired && now - tDown >= LONG_MS) {
-    longFired = true;
-    pendingClick = false;                // 长按吃掉前面那次未决的单击
-    push(EV_LONG);
-  }
-
-  // 单击要等双击窗口过期才生效（代价：单击有 ~400 ms 延迟，可接受）
-  if (!down && pendingClick && now - tShort > DOUBLE_MS) {
-    pendingClick = false;
-    push(EV_SINGLE);
   }
 
   return pop();
@@ -624,6 +644,7 @@ void writeLoop(Ev e) {
       if (e == EV_LONG) {                          // ★ 只有长按才写：不可逆
         ph = PH_WRITING;
         drawWrite();                               // 先把提示画出来，再阻塞几秒
+        frameFlush();                              // 分页模式下必须显式刷完，否则屏上还是旧画面
         blankCard();
         ph = PH_DONE;
         tDraw = 0;
@@ -755,25 +776,79 @@ void stLoop(Ev e) {
 // 板载屏的 I²C 线序（GPIO12/14 谁是 SDA）和地址 0x3C/0x3D 都要试出来
 //   ★ 实测这块 HW-364B 是 **SDA=GPIO14(D5) / SCL=GPIO12(D6)**、地址 0x3C ⇒ 先试这组
 //   每换一组都要重新 INPUT_PULLUP：第一组扫失败会把两脚留在开漏无上拉的状，第二组就再也报不上来 ✗
+// ★★ I²C 总线恢复：ESP 若在**刷屏刷到一半**被复位（改代码/按 RST/串口 DTR 复位都算），
+//   从机可能一直拉着 SDA 等时钟 ⇒ 之后地址阶段永远不 ACK，看起来像"屏没插"。
+//   按规范先敲最多 9 个 SCL 再补一个 STOP，把总线拉回空闲（标准做法，代价只有几微秒）。
+static void i2cBusRecover(uint8_t sda, uint8_t scl) {
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, OUTPUT);
+  digitalWrite(scl, HIGH);
+  delayMicroseconds(10);
+  if (digitalRead(sda) == LOW) {
+    for (uint8_t i = 0; i < 9 && digitalRead(sda) == LOW; i++) {
+      digitalWrite(scl, LOW);  delayMicroseconds(5);
+      digitalWrite(scl, HIGH); delayMicroseconds(5);
+    }
+    pinMode(sda, OUTPUT);                 // 手工补一个 STOP：SCL 高电平期间 SDA 由低变高
+    digitalWrite(sda, LOW);  delayMicroseconds(5);
+    digitalWrite(scl, HIGH); delayMicroseconds(5);
+    digitalWrite(sda, HIGH); delayMicroseconds(5);
+    pinMode(sda, INPUT_PULLUP);
+  }
+  digitalWrite(scl, HIGH);
+}
+
+// ★ 自己按位的地址探测（不走 Wire）：和 U8g2 的软 I²C 同一套时序 ⇒ 探测通过就等于
+//   真的能刷屏。实测这块板用 Wire 探测**时好时坏**（同一版固件这次 0x3C、下次"没屏"，
+//   连带整屏不画）⇒ 干脆不要这条依赖（`#include <Wire.h>` 也删了）。
+static bool i2cProbeAddr(uint8_t sda, uint8_t scl, uint8_t addr) {
+  pinMode(sda, OUTPUT); digitalWrite(sda, HIGH);
+  pinMode(scl, OUTPUT); digitalWrite(scl, HIGH);
+  delayMicroseconds(5);
+  digitalWrite(sda, LOW);  delayMicroseconds(5);     // START：SCL 高电平期间 SDA 下拉
+  digitalWrite(scl, LOW);  delayMicroseconds(5);
+  uint8_t b = (uint8_t)(addr << 1);
+  for (uint8_t i = 0; i < 8; i++) {
+    digitalWrite(sda, (b & 0x80) ? HIGH : LOW);
+    b <<= 1;
+    delayMicroseconds(5);
+    digitalWrite(scl, HIGH); delayMicroseconds(5);
+    digitalWrite(scl, LOW);  delayMicroseconds(5);
+  }
+  pinMode(sda, INPUT_PULLUP);                        // 第 9 个时钟读 ACK（低 = 有人应答）
+  delayMicroseconds(5);
+  digitalWrite(scl, HIGH); delayMicroseconds(5);
+  bool ack = (digitalRead(sda) == LOW);
+  digitalWrite(scl, LOW); delayMicroseconds(5);
+  pinMode(sda, OUTPUT); digitalWrite(sda, LOW);      // STOP：SCL 高电平期间 SDA 上拉
+  delayMicroseconds(5);
+  digitalWrite(scl, HIGH); delayMicroseconds(5);
+  digitalWrite(sda, HIGH); delayMicroseconds(5);
+  pinMode(sda, INPUT_PULLUP);
+  return ack;
+}
+
 void oledInit() {
   const uint8_t cand[2][2] = { { OLED_PIN_B, OLED_PIN_A }, { OLED_PIN_A, OLED_PIN_B } };
-  for (uint8_t i = 0; i < 2 && !oledOk; i++) {
-    pinMode(cand[i][0], INPUT_PULLUP);
-    pinMode(cand[i][1], INPUT_PULLUP);
-    delay(5);
-    Wire.begin(cand[i][0], cand[i][1]);
-    Wire.setClock(100000);
-    delay(20);
-    for (uint8_t a = 0x3C; a <= 0x3D; a++) {
-      Wire.beginTransmission(a);
-      if (Wire.endTransmission() == 0) {
-        oledAddr = a;
-        oledSda = cand[i][0];
-        oledScl = cand[i][1];
-        oledOk = true;
-        break;
+  // ★ 探测做多轮：这块板有虚焊底子，ACK 偶发不来 ⇒ 只扫一遍会误判成"没屏"，
+  //   整屏就不画了。3 轮 × 2 种线序，每轮之间松 60 ms 让总线复位。
+  for (uint8_t round = 0; round < 3 && !oledOk; round++) {
+    for (uint8_t i = 0; i < 2 && !oledOk; i++) {
+      i2cBusRecover(cand[i][0], cand[i][1]);
+      pinMode(cand[i][0], INPUT_PULLUP);
+      pinMode(cand[i][1], INPUT_PULLUP);
+      delay(5);
+      for (uint8_t a = 0x3C; a <= 0x3D; a++) {
+        if (i2cProbeAddr(cand[i][0], cand[i][1], a)) {
+          oledAddr = a;
+          oledSda = cand[i][0];
+          oledScl = cand[i][1];
+          oledOk = true;
+          break;
+        }
       }
     }
+    if (!oledOk) delay(60);
   }
   if (!oledOk) {                        // 屏不通不影响发场/读卡，只在串口提示
     Serial.println("OLED: nothing on GPIO12/14 (0x3C/0x3D) -> screen stays dark");
@@ -781,28 +856,33 @@ void oledInit() {
   }
   Serial.printf("OLED: 0x%02X  SDA=GPIO%u  SCL=GPIO%u\n", oledAddr, oledSda, oledScl);
 
+  // ★ 用**软件 I²C** ＋ **分页模式**（`..._1_`），和 GuanDanMate v8 同一套路：
+  //   * 软件 I²C：U8g2 的硬件 I²C 通道每次传输都会用 bus_clock 覆盖 Wire.setClock()，
+  //     而 SSD1306 缺省 400 kHz；这块板在 400 kHz 下偶发丢字节 ⇒ 整帧没刷干净、
+  //     第一栏黄条残留、字被切一半（实测）。软 I²C 的位时序完全由 U8g2 自己掐 ✓
+  //   * 分页：整屏 185 ms 一次发完会挡住按键采样 ⇒ 拆成 8 页，每 loop 发一页（见 frameStep）
+  pinMode(oledSda, INPUT_PULLUP);
+  pinMode(oledScl, INPUT_PULLUP);
 #if OLED_SH1106
-  u8g2_Setup_sh1106_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_sh1106_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_arduino_sw_i2c, u8x8_gpio_and_delay_arduino);
 #else
-  u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+  u8g2_Setup_ssd1306_i2c_128x64_noname_1(&u8g2, U8G2_R0, u8x8_byte_arduino_sw_i2c, u8x8_gpio_and_delay_arduino);
 #endif
-  u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_CLOCK, oledScl);
-  u8x8_SetPin(u8g2_GetU8x8(&u8g2), U8X8_PIN_I2C_DATA, oledSda);
-  // ★ 必须显式降速：U8g2 每次传输都会用 bus_clock 覆盖 Wire.setClock()，
-  //   而 SSD1306 的缺省值是 **400 kHz**。这块板有虚焊史，400 kHz 下偶尔丢字节
-  //   ⇒ 整帧没刷干净，屏上留下残影/双高亮条（实测）。降到 100 kHz 就稳了。
-  u8g2.u8x8.bus_clock = 100000;
+  u8x8_SetPin_SW_I2C(u8g2_GetU8x8(&u8g2), oledScl, oledSda, U8X8_PIN_NONE);
   u8g2_SetI2CAddress(&u8g2, (uint8_t)(oledAddr << 1));
   u8g2_InitDisplay(&u8g2);
   u8g2_SetPowerSave(&u8g2, 0);
-  u8g2_ClearBuffer(&u8g2);
-  u8g2_SendBuffer(&u8g2);
+  uint32_t t0 = millis();                // 量一次整帧（8 页）花多久，供排查参考
+  u8g2_FirstPage(&u8g2);
+  while (u8g2_NextPage(&u8g2)) {}
+  Serial.printf("OLED frame: %lu ms / 8 页(每页 ~%lu ms)\n",
+                (unsigned long)(millis() - t0), (unsigned long)((millis() - t0) / 8));
 }
 
 void setup() {
   Serial.begin(115200);
   Serial.println("\nRC522 脱机多用场源 (软 SPI)");
-  pinMode(BTN_PIN, INPUT_PULLUP);        // FLASH 键：内部上拉，按下为低
+  btnInit();                             // FLASH 键：OneButton 内部上拉，按下为低
 
   oledInit();
 
@@ -829,6 +909,18 @@ void setup() {
 }
 
 void loop() {
+  // ★ 启动摘要补打一次：复位瞬间 CH340 会掉线 ~0.3 s，正好把 setup() 里的 banner 吞掉
+  //   （实测：手动复位后串口只剩 5 s 后的 "menu auto-enter"）⇒ 这里再打一遍关键状态
+  static bool bootSummaryDone = false;
+  if (!bootSummaryDone && millis() > 1200) {
+    bootSummaryDone = true;
+    Serial.printf("[boot] sel=%u oled=%s", (unsigned)sel, oledOk ? "ok" : "none");
+    if (oledOk) Serial.printf(" 0x%02X SDA=%u SCL=%u", oledAddr, oledSda, oledScl);
+    Serial.printf(" rc522=0x%02X\n", rfidVer);
+  }
+
+  frameStep();                         // 屏：每次 loop 推一页（~23 ms），别挡住按键采样
+
   Ev e = pollButton();
 
   if (hwError) {                       // 硬件错误屏：自动重试 / 双击立刻重试
