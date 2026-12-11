@@ -85,9 +85,18 @@ enum Ph { PH_INIT, PH_RUN, PH_ASK, PH_WRITING, PH_DONE, PH_STOPPED };
 // ── 按键事件（声明放在文件前部：Arduino 会把函数原型插在第一个函数前，类型必须先可见）──
 enum Ev { EV_NONE, EV_SINGLE, EV_DOUBLE, EV_LONG };
 
+// ── 屏（★ 外接 4 线 I²C 屏到 D1/D2；板载那块在 D5/D6，和 RC522 抢 SPI 脚用不了）──
+//   0.96" SSD1306 与 1.3" SH1106 只是初始化不同：换屏时改下面这一行
+#define OLED_SH1106 0
 MFRC522 rfid(SS_PIN, RST_PIN);
+#if OLED_SH1106
+U8G2_SH1106_128X64_NONAME_F_HW_I2C oled(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
+#else
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
+#endif
+
 MFRC522::MIFARE_Key key_default;      // 出厂密钥 FF FF FF FF FF FF
+uint8_t oledAddr = 0x3C;              // 0x3C / 0x3D 上电自动探测
 
 bool     inMenu     = true;           // true = 在功能菜单
 bool     bootMenu   = true;           // 这次菜单是不是刚上电（决定要不要 5 s 自动进入）
@@ -607,12 +616,27 @@ void writeLoop(Ev e) {
 }
 
 // ── main ──────────────────────────────────────────────────────────────────
+uint8_t i2cFindOled() {                // 0x3C / 0x3D 都试一遍（不同模块跳线不同）
+  for (uint8_t a = 0x3C; a <= 0x3D; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) return a;
+  }
+  return 0;
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println("\nRC522 脱机多用场源");
   pinMode(BTN_PIN, INPUT_PULLUP);        // FLASH 键：内部上拉，按下为低
 
   Wire.begin(I2C_SDA, I2C_SCL);
+  oledAddr = i2cFindOled();
+  if (oledAddr) {
+    oled.setI2CAddress(oledAddr << 1);   // U8g2 要 8 位地址
+    Serial.printf("OLED: found 0x%02X\n", oledAddr);
+  } else {
+    Serial.println("OLED: nothing at 0x3C/0x3D -> screen stays dark (check SDA/SCL/VCC)");
+  }
   oled.begin();
 
   memset(key_default.keyByte, 0xFF, sizeof(key_default.keyByte));   // 出厂密钥
