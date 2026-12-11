@@ -7,6 +7,8 @@ rem  Usage:  tools\flash.cmd COM4 [sketch-folder]
 rem          (find the port with:  arduino-cli board list)
 rem          sketch-folder defaults to esp8266-rc522-field-on;
 rem          use esp8266-rc522-modes for the OLED multi-mode build.
+rem          Not sure which COMx? Bluetooth virtual ports look just like a board:
+rem            powershell -ExecutionPolicy Bypass -File tools\find_port.ps1 -Watch
 rem
 rem  Board : ESP-12E / ESP-12F module  ==  FQBN esp8266:esp8266:nodemcuv2
 rem  Needs : arduino-cli on PATH, esp8266 core 3.1.2, library MFRC522 1.4.12

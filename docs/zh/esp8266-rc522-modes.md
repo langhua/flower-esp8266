@@ -157,6 +157,18 @@ arduino-cli lib install U8g2
 tools\flash.cmd COMx esp8266-rc522-modes
 ```
 
+**不知道是哪个 COMx？** `arduino-cli board list` 会把**蓝牙虚拟串口**（COM3/COM4/COM6/COM7 这类）
+也列出来，长得跟板子一模一样 ✗。用仓里的探测器分：
+
+```bat
+powershell -ExecutionPolicy Bypass -File tools\find_port.ps1
+powershell -ExecutionPolicy Bypass -File tools\find_port.ps1 -Watch
+```
+
+它只认 **CH340 / CP210x / FTDI / PL2303** 这类 USB 串口芯片（蓝牙口会被标成 `[other]`）；
+`-Watch` 会先记下当前状态，**插上板子那一刻**把新出现的口号和下一步命令打出来 ✓。
+一块都没有 ⇒ 它也会列出"有问题的设备"，并按 电源灯 → 是不是充电线 → 换后置 USB 口 的顺序提示。
+
 （`flash.cmd` 第二个参数是 sketch 目录名；不给就用 `esp8266-rc522-field-on`）
 
 已在 **esp8266 core 3.1.2 ＋ MFRC522 1.4.12 ＋ U8g2 2.36.19** 上编译通过 ✓
